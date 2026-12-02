@@ -1,0 +1,69 @@
+{
+  "name": "pi-phone",
+  "version": "0.1.0",
+  "description": "Phone-use for pi. Control Android phones over ADB using screenshots, across one or many devices, with optional traffic capture.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Marquez (https://github.com/M4rque2)",
+  "keywords": [
+    "pi-package",
+    "phone-use",
+    "android",
+    "adb",
+    "gui-agent",
+    "automation"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/M4rque2/pi-phone.git"
+  },
+  "homepage": "https://github.com/M4rque2/pi-phone#readme",
+  "bugs": {
+    "url": "https://github.com/M4rque2/pi-phone/issues"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "pi": {
+    "extensions": [
+      "./extensions/phone.ts"
+    ],
+    "skills": [
+      "./skills"
+    ],
+    "image": "https://cdn.jsdelivr.net/npm/pi-phone/docs/preview.jpg"
+  },
+  "files": [
+    "dist/",
+    "extensions/",
+    "skills/",
+    "scripts/",
+    "docs/setup.md",
+    "docs/data.md",
+    "docs/preview.jpg",
+    "CHANGELOG.md",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.ext.json",
+    "smoke": "node scripts/mcp-smoke.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "zod": "^4.6.7"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "^1.7.0",
+    "@types/node": "^22.19.0",
+    "typescript": "^5.9.0"
+  }
+}

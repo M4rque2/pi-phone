@@ -1,0 +1,17 @@
+node_modules/
+*.tmp
+*.log
+
+# Local workspace state and captured data
+.pi-phone/
+.crawler/
+runs/
+/dev/
+/tmp/
+/smoke/
+*.jsonl
+screenshots/
+media/
+devices.json
+phone.config.json
+crawler.config.json

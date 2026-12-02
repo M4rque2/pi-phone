@@ -1,0 +1,52 @@
+import crypto from "node:crypto";
+import os from "node:os";
+import path from "node:path";
+import { readJsonIfExists } from "./json.js";
+/** host runtime 目录：默认 ~/.pi-phone，PI_PHONE_HOME 可覆盖。 */
+export const phoneHome = path.resolve(process.env.PI_PHONE_HOME || path.join(os.homedir(), ".pi-phone"));
+export const homePaths = {
+    config: path.join(phoneHome, "phone.config.json"),
+    registry: path.join(phoneHome, "devices.json"),
+    locks: path.join(phoneHome, "device-locks"),
+    deviceState: (serial) => path.join(phoneHome, "device-state", `${fileSafe(serial)}.json`),
+};
+export function fileSafe(name) {
+    return name.replace(/[^A-Za-z0-9._-]/g, "_");
+}
+const homeConfig = readJsonIfExists(homePaths.config) ?? {};
+export const settings = {
+    adb: homeConfig.adb ?? "adb",
+    settleMs: homeConfig.settle_ms ?? 1000,
+    adbTimeoutMs: homeConfig.adb_timeout_ms ?? 30_000,
+    /** 宿主机上 frida 模块的目录。不是 package 的依赖，要抓包的宿主机自己装（§14.3）。 */
+    frida: homeConfig.frida ?? path.join(phoneHome, "node_modules", "frida"),
+    /** 手机上 frida server 的位置。 */
+    fridaServer: homeConfig.frida_server ?? "/data/local/tmp/frida-server",
+    /** 卸载 hook、断开连接各自最多等多久。 */
+    captureUnloadMs: homeConfig.capture_unload_ms ?? 5000,
+};
+export function stamp(date = new Date()) {
+    const p = (n) => String(n).padStart(2, "0");
+    return `${date.getFullYear()}${p(date.getMonth() + 1)}${p(date.getDate())}-${p(date.getHours())}${p(date.getMinutes())}${p(date.getSeconds())}`;
+}
+export function shortId() {
+    return crypto.randomBytes(3).toString("hex");
+}
+export function readLaunch() {
+    const e = process.env;
+    const workspace = path.resolve(e.PI_PHONE_WORKSPACE || process.cwd());
+    const given = e.PI_PHONE_INSTANCE_DIR;
+    return {
+        workspace,
+        instanceDir: given ? path.resolve(given) : path.join(workspace, "dev", `${stamp()}-${shortId()}`),
+        standalone: !given,
+        sessionId: e.PI_PHONE_SESSION_ID || null,
+        sessionFile: e.PI_PHONE_SESSION_FILE || null,
+        task: e.PI_PHONE_TASK || null,
+        phone: e.PI_PHONE_TARGET || "auto",
+        app: e.PI_PHONE_APP || null,
+        capture: e.PI_PHONE_CAPTURE === "true",
+        device: e.PI_PHONE_DEVICE || null,
+        controlToken: e.PI_PHONE_CONTROL_TOKEN || crypto.randomBytes(16).toString("hex"),
+    };
+}
