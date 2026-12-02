@@ -52,7 +52,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.ext.json",
-    "smoke": "node scripts/mcp-smoke.mjs"
+    "smoke": "node scripts/mcp-smoke.mjs",
+    "prepublishOnly": "npm run build"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
