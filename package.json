@@ -1,6 +1,6 @@
 {
   "name": "pi-phone",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Phone-use for pi. Control Android phones over ADB using screenshots, across one or many devices, with optional traffic capture.",
   "type": "module",
   "license": "MIT",
