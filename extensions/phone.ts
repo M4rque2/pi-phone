@@ -123,8 +123,22 @@ interface State {
 }
 
 const posix = (p: string) => p.replaceAll("\\", "/");
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
 
 // ------------------------------------------------------------------ task 文件（§4）
 
@@ -248,19 +262,22 @@ function visitedList(state: State): string | null {
 
 // ------------------------------------------------------------------ 控制通道（§7.4）
 
-async function waitControl(state: State, ms: number, done = false): Promise<Control | null> {
+async function waitControl(state: State, ms: number, done = false, signal?: AbortSignal): Promise<Control | null> {
   const file = path.join(state.instanceDir, "control.json");
   const end = Date.now() + ms;
-  while (Date.now() < end) {
+  while (!signal?.aborted && Date.now() < end) {
     const control = readJsonIfExists<Control>(file);
     if (control?.token === state.token && (!done || control.preparation === "done")) return control;
-    await sleep(100);
+    await sleep(100, signal);
   }
   return null;
 }
 
-async function ask<T>(control: Control, pathname: string): Promise<T> {
-  const response = await fetch(`${control.address}${pathname}`, { headers: { authorization: `Bearer ${control.token}` } });
+async function ask<T>(control: Control, pathname: string, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(`${control.address}${pathname}`, {
+    headers: { authorization: `Bearer ${control.token}` },
+    signal,
+  });
   return (await response.json()) as T;
 }
 
@@ -270,6 +287,8 @@ export default function (pi: ExtensionAPI) {
   let state: State | null = null;
   /** 不在工作区却带了 --task / --phone 时，要告诉模型的话。 */
   let outside: string | null = null;
+  let life = new AbortController();
+  let reporting: Promise<void> | null = null;
 
   pi.registerFlag("task", { description: "pi-phone：跑哪个任务（tasks/<任务>/ 下的 task 文件）", type: "string" });
   pi.registerFlag("phone", { description: "pi-phone：这一次用哪台手机（serial | label | auto | none）", type: "string" });
@@ -288,10 +307,18 @@ export default function (pi: ExtensionAPI) {
   const phoneText = (status: Status) => status.phone ?? `没有手机（${status.unbound_reason}）`;
 
   /** 手机准备有了结果之后，把状态给使用者看。 */
-  async function report(ctx: ExtensionContext, s: State): Promise<void> {
-    const control = await waitControl(s, 60_000, true);
-    if (!control) return show(ctx, `${label(s)} · 手机控制程序没有启动`);
-    show(ctx, `${label(s)} · ${phoneText(await ask<Status>(control, "/status"))}`);
+  async function report(ctx: ExtensionContext, s: State, signal: AbortSignal): Promise<void> {
+    try {
+      const control = await waitControl(s, 60_000, true, signal);
+      if (signal.aborted) return;
+      if (!control) return show(ctx, `${label(s)} · 手机控制程序没有启动`);
+      const status = await ask<Status>(control, "/status", signal);
+      if (signal.aborted) return;
+      show(ctx, `${label(s)} · ${phoneText(status)}`);
+    } catch (error) {
+      if (signal.aborted) return;
+      show(ctx, `${label(s)} · ${message(error)}`);
+    }
   }
 
   /** 在工作区里生效：定实例目录和任务，写绑定，注册手机控制程序。 */
@@ -392,6 +419,10 @@ export default function (pi: ExtensionAPI) {
         : {}),
     });
 
+    life.abort();
+    life = new AbortController();
+    const { signal } = life;
+
     state = {
       workspace,
       run,
@@ -409,7 +440,7 @@ export default function (pi: ExtensionAPI) {
       if (ctx.mode === "tui") ctx.ui.notify(problem, "warning");
       else console.error(`pi-phone：${problem}`);
     }
-    void report(ctx, s).catch((error) => show(ctx, `${label(s)} · ${message(error)}`));
+    reporting = report(ctx, s, signal);
   }
 
   pi.on("session_start", (event, ctx) => {
@@ -430,6 +461,16 @@ export default function (pi: ExtensionAPI) {
     activate(ctx, phoneFlag, taskFlag);
   });
 
+  pi.on("session_shutdown", async () => {
+    life.abort();
+    state = null;
+    outside = null;
+    shown = "";
+    const pending = reporting;
+    reporting = null;
+    await pending;
+  });
+
   pi.on("before_agent_start", async (event, ctx) => {
     if (outside) {
       pi.sendMessage({ customType: "phone_status", content: `[pi-phone] ${outside}`, display: true }, { deliverAs: "nextTurn" });
@@ -437,6 +478,7 @@ export default function (pi: ExtensionAPI) {
     }
     if (!state) return;
     const s = state;
+    const signal = ctx.signal ? AbortSignal.any([life.signal, ctx.signal]) : life.signal;
 
     let first = false;
     if (!s.firstInput && event.messageType === "user") {
@@ -451,22 +493,25 @@ export default function (pi: ExtensionAPI) {
     sections.phone_discipline = DISCIPLINE;
     if (s.task) sections.phone_task = renderTask(s.task, s.firstInput?.prompt);
 
-    const notes = s.problems;
-    s.problems = [];
+    const notes = [...s.problems];
     let phone = "手机控制程序没有启动起来（实例目录里没有它的 control.json），手机工具这次都用不了";
     let frame: Initial["frame"] = null;
-    const control = await waitControl(s, CONTROL_WAIT_MS);
+    const control = await waitControl(s, CONTROL_WAIT_MS, false, signal);
+    if (signal.aborted) return;
     if (control) {
       try {
-        const initial = await ask<Initial>(control, "/initial-observation");
+        const initial = await ask<Initial>(control, "/initial-observation", signal);
+        if (signal.aborted) return;
         notes.push(...initial.problems);
         frame = initial.frame;
         phone = initial.phone ? `已绑定 ${initial.phone}` : `未绑定（${initial.unbound_reason}）`;
         show(ctx, `${label(s)} · ${phoneText(initial)}`);
       } catch (error) {
+        if (signal.aborted) return;
         phone = `手机控制程序没有回应（${message(error)}）`;
       }
     }
+    s.problems = [];
 
     // 运行模式下 pi 的内置工具只留 task 的 tools 里列出的；手机控制程序的工具已经在注册时隐藏过
     if (s.run && s.task?.tools) pi.setActiveTools(s.task.tools);
@@ -536,11 +581,21 @@ export default function (pi: ExtensionAPI) {
         unbind: "/device-unbind",
       }[verb ?? ""];
       if (!pathname) return ctx.ui.notify("用法：/phone、/phone list、/phone bind [名字]、/phone unbind", "warning");
-      const control = await waitControl(s, CONTROL_WAIT_MS);
+      const { signal } = life;
+      const control = await waitControl(s, CONTROL_WAIT_MS, false, signal);
+      if (signal.aborted) return;
       if (!control) return ctx.ui.notify("手机控制程序没有启动。", "error");
-      const output = await ask<{ text: string; isError?: boolean }>(control, pathname);
-      ctx.ui.notify(output.text, output.isError ? "error" : "info");
-      show(ctx, `${label(s)} · ${phoneText(await ask<Status>(control, "/status"))}`);
+      try {
+        const output = await ask<{ text: string; isError?: boolean }>(control, pathname, signal);
+        if (signal.aborted) return;
+        ctx.ui.notify(output.text, output.isError ? "error" : "info");
+        const status = await ask<Status>(control, "/status", signal);
+        if (signal.aborted) return;
+        show(ctx, `${label(s)} · ${phoneText(status)}`);
+      } catch (error) {
+        if (signal.aborted) return;
+        throw error;
+      }
     },
   });
 
