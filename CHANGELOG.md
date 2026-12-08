@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.1] - 2026-12-08
+
+### Fixed
+
+- **Extension (`extensions/phone.ts`)**: abort background phone-status polling and control-channel `fetch` requests on `session_shutdown` (and on turn cancellation in `before_agent_start`), awaiting background teardown before `ctx` becomes stale. Fixes unhandled `This extension ctx is stale after session replacement or reload` crashes when sessions exit or reload before phone preparation finishes (such as `pi --print`, `/quit`, `/reload`, `/new`, `/fork`, and `/resume`).
+
 ## [0.1.0] - 2026-12-02
 
 First release.
