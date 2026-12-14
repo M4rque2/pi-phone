@@ -187,13 +187,14 @@ pi-phone 采到的数据只写本机硬盘。把数据送到远程（Kafka、数
   "execution_status": "adb_completed", "observation_status": "captured", "effect_status": "unverified",
   "action": { "type": "open", "app": "com.android.settings" },
   "previous_observation_id": "obs-1", "observation_id": "obs-2",
-  "width": 720, "height": 1560, "activity": "com.android.settings/.Settings",
+  "width": 720, "height": 1560, "coordinate_space": "norm1000", "activity": "com.android.settings/.Settings",
   "task_depth": 1, "screen_change": 0.992 }
 ```
 
 - `execution_status`：`adb_completed` 命令执行了；`adb_failed` 失败；`unknown` 超时，不确定有没有执行。它不表示动作达到了目的，`effect_status` 永远是 `unverified`。
 - `previous_observation_id` / `observation_id` 对应 `screenshots/` 里动作前后的两张截图。`screen_change` 是前后两张图的像素差异比例。
-- 动作里的坐标是 0..1000 的归一化坐标。
+- `width` / `height` 是动作后那张截图（缩放后）的像素尺寸，`coordinate_space` 是这张截图对应的坐标空间，目前恒为 `norm1000`。
+- 动作里的坐标是 0..1000 的整数归一化坐标，横、纵轴分别按截图的宽、高归一化；非整数或越界的坐标会被拒绝，不执行。
 - `mcp__phone__adb_shell` 的行只有 `action: {"type": "adb_shell", "command": "…"}` 和 `exit_code`。
 
 ## 清理

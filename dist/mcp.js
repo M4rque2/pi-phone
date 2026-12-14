@@ -22,7 +22,8 @@ const server = new McpServer({ name: "phone", version }, {
             ? "抓包是可选的：接好之后，app 的接口响应里只有 apps/<app>/capture.json 清单内的写进实例目录的 capture.jsonl。"
             : "抓包是可选的：这个会话没有任务，接好之后 app 的全部接口响应都写进实例目录的 capture-explore.jsonl，用来摸清有哪些接口。",
         hasTemplate ? "本次会话有记录模板，采到的数据用 record_append 提交。" : "本次会话没有记录模板，不提供 record_append。",
-        "坐标一律是 0..1000 的归一化坐标，(0,0) 是屏幕左上角。",
+        "坐标一律是 0..1000 的整数归一化坐标，不是截图的像素：横、纵轴分别按当前 observation 截图的 width、height 归一化。(0,0) 是左上角，(1000,1000) 是右下边界，(500,500) 是中心。",
+        "每帧截图的实际像素尺寸见每次 observation 的 width/height，以它为准。",
     ].join("\n"),
 });
 function result(output) {
@@ -40,7 +41,7 @@ async function reply(fn) {
         return result({ isError: true, text: error instanceof Error ? error.message : String(error) });
     }
 }
-const point = (what) => z.array(z.number()).describe(`${what}，[x, y]，0..1000`);
+const point = (what) => z.array(z.number()).describe(`${what}，[x, y]，0..1000 的整数，按当前 observation 的 width/height 归一化`);
 server.registerTool("gui_observe", {
     description: "截一张当前屏幕，得到新的 observation_id。屏幕灭着会先点亮。之前的 observation 随即作废。",
     annotations: { readOnlyHint: true, openWorldHint: false },

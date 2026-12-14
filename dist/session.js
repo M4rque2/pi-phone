@@ -6,7 +6,7 @@ import { loadInstance, newInstance, saveInstance } from "./binding.js";
 import { findDevice, syncRegistry, unavailable } from "./devices.js";
 import { readJson, readJsonIfExists, writeFileEnsured, writeJsonAtomic } from "./json.js";
 import { acquire, holderOf, release } from "./lock.js";
-import { ADB_KEYBOARD, KEYS, Phone } from "./phone.js";
+import { ADB_KEYBOARD, AdbUnavailable, KEYS, Phone } from "./phone.js";
 import { changeRatio, decodePng, downscale, encodePng } from "./png.js";
 import { ProcessTimeout, sleep } from "./process.js";
 import { settings } from "./config.js";
@@ -44,6 +44,8 @@ export class Session {
     steps = [];
     /** 还没告诉过模型的准备问题。 */
     problems = [];
+    /** 还没告诉过模型的宿主机环境问题：重试没有用，得人处理。 */
+    errors = [];
     /** 下一次输入需要首帧时，这里是原因；不需要时是 null。 */
     pendingFrame = null;
     divisor = 0;
@@ -112,8 +114,17 @@ export class Session {
                     this.unboundReason = why;
             }
             catch (error) {
-                this.unboundReason = message(error);
-                this.step("select", "failed", this.unboundReason);
+                // adb 用不了是宿主机环境问题：给模型的未绑定原因用能照着做的说法，完整修复说明单独进 errors
+                if (error instanceof AdbUnavailable) {
+                    this.unboundReason = `${error.summary}\n${error.hint}`;
+                    this.errors.push(error.message);
+                }
+                else {
+                    this.unboundReason = message(error);
+                    this.problems.push(`${STEP_LABEL.select}：${this.unboundReason}`);
+                }
+                this.steps.push({ step: "select", status: "failed", reason: this.unboundReason, time: new Date().toISOString() });
+                this.save();
             }
             if (!this.phone)
                 return;
@@ -151,6 +162,16 @@ export class Session {
         }
         const { phone } = this.launch;
         if (phone !== "auto") {
+            // adb 用不了时别按 label 对不上报"和 --phone 不一致"，那是另一回事
+            if (phone !== "none") {
+                const pool = await syncRegistry();
+                if (!pool.adb.ok) {
+                    const why = `adb 不可用：${pool.adb.summary}`;
+                    this.errors.push(pool.adb.problem);
+                    this.step("select", "failed", why);
+                    return why;
+                }
+            }
             const named = phone === "none" ? null : findDevice(await syncRegistry(), phone);
             if (named?.label !== original) {
                 const why = `恢复的会话原来绑定的是 ${original}，和这次启动的 --phone 不一致，没有绑定任何手机`;
@@ -169,6 +190,9 @@ export class Session {
     /** 选一台手机并加锁。成功返回 null，失败返回原因。name 为 null 时在整个手机池里找。 */
     async select(name, requireCapture, reason) {
         const pool = await syncRegistry();
+        if (!pool.adb.ok) {
+            return `没有可用的手机：${pool.adb.summary}。${pool.adb.hint ?? "先处理宿主机上的 adb。"}`;
+        }
         const tryOne = (device) => {
             const why = unavailable(pool, device);
             if (why)
@@ -255,7 +279,9 @@ export class Session {
             }
             const problems = this.problems;
             this.problems = [];
-            return { phone: this.label, unbound_reason: this.phone ? null : this.unboundReason, problems, frame };
+            const errors = this.errors;
+            this.errors = [];
+            return { phone: this.label, unbound_reason: this.phone ? null : this.unboundReason, problems, errors, frame };
         });
     }
     /** 新实例、恢复、handoff 之后共用的首帧入口：旧 observation 作废，按和 gui_observe 相同的流程产生一张新的。 */
@@ -294,6 +320,7 @@ export class Session {
                 time: new Date().toISOString(),
                 width: scaled.width,
                 height: scaled.height,
+                coordinate_space: "norm1000",
                 activity: state.activity,
                 task_depth: state.taskDepth,
                 screen_change: change,
@@ -377,8 +404,8 @@ export class Session {
     plan(phone, observation, input) {
         const point = (name) => {
             const value = input[name];
-            if (!Array.isArray(value) || value.length !== 2 || value.some((n) => typeof n !== "number" || n < 0 || n > 1000)) {
-                throw new ToolError(`动作 ${input.action} 的参数 ${name} 不对：收到的是 ${JSON.stringify(value)}，需要 [x, y]，两个数都在 0..1000 之间。这是归一化坐标（1000 = 屏幕的宽或高），不是截图的像素。没有执行任何动作，observation 仍然有效。`);
+            if (!Array.isArray(value) || value.length !== 2 || value.some((n) => !Number.isInteger(n) || n < 0 || n > 1000)) {
+                throw new ToolError(`动作 ${input.action} 的参数 ${name} 不对：收到的是 ${JSON.stringify(value)}。本帧截图 ${observation.meta.width}×${observation.meta.height}（设备 ${observation.width}×${observation.height}），坐标需为 [x, y]，两个数都是 0..1000 的整数，[0,0] 左上、[1000,1000] 右下。没有执行任何动作，observation 仍然有效。`);
             }
             // 0..1000 → 缩放图 → × 除数 → 设备像素
             const px = (n, size) => Math.min(size - 1, Math.round((n / 1000) * Math.floor(size / this.divisor)) * this.divisor);
@@ -441,7 +468,7 @@ export class Session {
                 throw new ToolError("绑定之后还没有观察过屏幕，先调用 mcp__phone__gui_observe。");
             const state = await phone.screenState();
             const xml = await phone.dumpUi();
-            const header = `observation ${observation.id}，activity ${state.activity}，bounds 是 [左,上][右,下]，坐标 0..1000，和 mcp__phone__gui_action 的坐标一致`;
+            const header = `observation ${observation.id}（本帧截图 ${observation.meta.width}×${observation.meta.height}），activity ${state.activity}，bounds 是 [左,上][右,下]，坐标 0..1000，和 mcp__phone__gui_action 的坐标一致`;
             const tree = compressUiTree(xml, observation.width, observation.height, header);
             writeFileEnsured(this.file("ui", `${observation.id}.xml`), tree.text);
             return {
@@ -531,6 +558,8 @@ export class Session {
         return {
             text: json({
                 registry_file: homePaths.registry.replaceAll("\\", "/"),
+                // adb 用不了时照样把注册表里的手机列出来，把原因放在最上面，别让整个工具报错
+                adb: pool.adb.ok ? { ok: true, path: pool.adb.path } : { ok: false, path: pool.adb.path, problem: pool.adb.problem },
                 note: "registry_file 里有 serial 和手机号，不要读它的内容。root、抓包能力在手机上探查后按 task-development 这个 skill 的 capture.md 登记；SIM 卡和手机号由人自己填进这个文件。",
                 devices: pool.devices.map((device) => ({
                     label: device.label,
@@ -596,9 +625,15 @@ export class Session {
             }),
         };
     }
-    /** 给 extension 的状态栏用。 */
+    /** 给 extension 的状态栏用。unbound_summary 是一行版，状态栏放不下整段修复说明。 */
     status() {
-        return { phone: this.label, unbound_reason: this.phone ? null : this.unboundReason, task: this.record.task };
+        const unbound = this.phone ? null : this.unboundReason;
+        return {
+            phone: this.label,
+            unbound_reason: unbound,
+            unbound_summary: unbound === null ? null : unbound.split(/\r?\n/)[0].trim(),
+            task: this.record.task,
+        };
     }
     /** 退出前唯一必须做的事：释放设备锁。 */
     shutdown() {

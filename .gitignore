@@ -12,6 +12,7 @@ runs/
 *.jsonl
 screenshots/
 media/
+/probe/
 devices.json
 phone.config.json
 crawler.config.json

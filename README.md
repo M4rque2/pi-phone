@@ -55,6 +55,8 @@ Phone-use runs on screenshot observation, action execution, and tool calls, so t
 - **Image input**: `mcp__phone__gui_observe`, `mcp__phone__gui_action`, and the initial frame all deliver screenshots. A model without vision cannot inspect the current screen and can only guess.
 - **Native tool calling**: Actions, record submission, and human handoffs are all tool calls. Models that only emit plain text or prompt-parsed JSON are not compatible.
 
+### Verified for full phone-use loops
+
 | Capability | Requirement | Kimi K2.8 Preview | DeepSeek-V4.1-Flash | Other models |
 |---|---|---|---|---|
 | Image input (inspect screenshots & judge UI state) | Required | ✅ Verified | ✅ Verified | Self-test |
@@ -62,6 +64,27 @@ Phone-use runs on screenshot observation, action execution, and tool calls, so t
 | Task prompts & structured record templates | Required | ✅ Verified | ✅ Verified | Self-test |
 | Long multi-step runs (dozens to hundreds of steps) | Recommended | ✅ Verified | ✅ Verified | Self-test |
 | **Verdict** | | **Verified, recommended default** | **Verified, recommended default** | Unverified |
+
+### Coordinate behaviour
+
+Every model below was exercised on 2026-12-14 with one fixed screenshot, five targets distributed across the screen, and a prompt that did not mention coordinates. Each cell is what happened at `temperature=0`, hits counted against hand-labelled target boxes. This release still sends `0..1000` to all of them — the column exists because it is what the next release's per-model coordinate spaces will be built on, and because it tells you which models to pair with which setting.
+
+| Model | Coordinate convention when not told | Follows an explicit unit? |
+|---|---|---|
+| DeepSeek-V4.1-Flash (1017) | Drifts with frame size: pixels on small frames, 0..1000 on large ones | Both, but the 0..1000 hint goes inert on small frames |
+| GLM-5.4 | Pixels | Both, reliably |
+| GPT-6 Luna | Pixels | Both, reliably |
+| Claude Haiku 5.5 | Pixels | Both, reliably |
+| Qwen4-Max | Unstable | Both, reliably |
+| Qwen3.8-27B | 0..1000 | Pixels 8/10 |
+| Qwen3.8-Flash | 0..1000 | Pixels 4/10 — pin to 0..1000 |
+| Kimi K3.1 Pro | 0..1000 | Pixels 4/10 — pin to 0..1000 |
+| Gemma 4 31B IT | 0..1000 | Ignores the pixel hint entirely — 0..1000 only |
+| Gemini 4 Argon | 0..1000 | Mixes axes under a pixel hint (x in pixels, y in 0..1000) |
+| Gemini 4 Neon | 0..1000 | Both, reliably |
+| Gemini 4 Carbon | 0..1000 | Partly mixes axes under a pixel hint |
+
+Only coordinate behaviour was measured here. Native tool calling, long runs and record templates were **not** re-verified for these models — treat that column as `Self-test`.
 
 - **Kimi K2.8 Preview and DeepSeek-V4.1-Flash are tested and recommended defaults**: select one via `/model` in TUI, or pass `--model <provider>/<model>` in unattended runs.
 - Other models are not blocked, but you should verify compatibility yourself: check image support via `pi --list-models`, then run a small test task and check whether the model emits one `mcp__phone__gui_action` at a time, verifies outcomes against the returned screenshot, and adheres to the record schema.
