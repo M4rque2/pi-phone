@@ -1,7 +1,45 @@
-import { settings } from "./config.js";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { homePaths, settings } from "./config.js";
 import { ProcessTimeout, run, sleep, type RunResult } from "./process.js";
 
 export class AdbError extends Error {}
+
+/** 逐层检查脚本的位置，写在「adb 用不了」的提示里。 */
+const DOCTOR = path.resolve(fileURLToPath(new URL("../scripts/doctor.mjs", import.meta.url)));
+
+/**
+ * 宿主机上的 adb 本身用不了：找不到、没执行权限、被系统拦下。
+ * 这是人的环境问题，重试没有用；提示里要带上怎么装、怎么指到它。
+ */
+export class AdbUnavailable extends AdbError {
+  /** 一行说明，用在状态栏和手机列表里。 */
+  readonly summary: string;
+  /** 一行怎么修。 */
+  readonly hint: string;
+
+  constructor(readonly adbPath: string, readonly cause: string) {
+    const summary = `adb 用不了（${adbPath}）：${cause}`;
+    const hint = `装 Android platform-tools（Windows 可以 winget install Google.PlatformTools）；已经装了的，在 ${homePaths.config} 里把 "adb" 写成它的完整路径`;
+    super(
+      [
+        `${summary}。${hint}。`,
+        "装好之后不用重启：再调一次 mcp__phone__device_list 或 mcp__phone__device_bind 就会重新找。",
+        `逐层检查：node ${DOCTOR}`,
+      ].join("\n"),
+    );
+    this.summary = summary;
+    this.hint = hint;
+  }
+}
+
+/** 把 spawn 失败归一成 AdbUnavailable；其它错误原样返回，交给调用方判断。 */
+function adbFailure(error: unknown): unknown {
+  const code = error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined;
+  if (code === "ENOENT") return new AdbUnavailable(settings.adb, "找不到这个命令（ENOENT）");
+  if (code === "EACCES" || code === "EPERM") return new AdbUnavailable(settings.adb, `没有执行权限或者被系统拦下（${code}）`);
+  return error;
+}
 
 export interface AdbDevice {
   serial: string;
@@ -10,7 +48,12 @@ export interface AdbDevice {
 }
 
 export async function adbDevices(): Promise<AdbDevice[]> {
-  const result = await run(settings.adb, ["devices"], settings.adbTimeoutMs);
+  let result: RunResult;
+  try {
+    result = await run(settings.adb, ["devices"], settings.adbTimeoutMs);
+  } catch (error) {
+    throw adbFailure(error);
+  }
   if (result.code !== 0) throw new AdbError(`adb devices 失败：${result.stderr.trim()}`);
   const lines = result.stdout.toString("utf8").split(/\r?\n/);
   const devices: AdbDevice[] = [];
@@ -53,8 +96,10 @@ export class Phone {
     try {
       return await run(settings.adb, ["-s", this.serial, ...args], timeoutMs);
     } catch (error) {
-      if (error instanceof ProcessTimeout) throw new ProcessTimeout(this.redact(error.message));
-      throw error;
+      const failed = adbFailure(error);
+      if (failed instanceof ProcessTimeout) throw new ProcessTimeout(this.redact(failed.message));
+      if (failed instanceof AdbUnavailable) throw new AdbUnavailable(this.redact(failed.adbPath), failed.cause);
+      throw failed;
     }
   }
 

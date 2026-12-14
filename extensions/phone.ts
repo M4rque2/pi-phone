@@ -98,10 +98,14 @@ interface Control {
 interface Status {
   phone: string | null;
   unbound_reason: string | null;
+  /** 一行版未绑定原因，状态栏用。 */
+  unbound_summary?: string | null;
 }
 
 interface Initial extends Status {
   problems: string[];
+  /** 宿主机环境问题（例如找不到 adb）：重试没有用，要人处理。 */
+  errors?: string[];
   frame: { text: string; image: string } | null;
 }
 
@@ -304,7 +308,7 @@ export default function (pi: ExtensionAPI) {
     else console.error(text);
   }
 
-  const phoneText = (status: Status) => status.phone ?? `没有手机（${status.unbound_reason}）`;
+  const phoneText = (status: Status) => status.phone ?? `没有手机（${status.unbound_summary ?? status.unbound_reason}）`;
 
   /** 手机准备有了结果之后，把状态给使用者看。 */
   async function report(ctx: ExtensionContext, s: State, signal: AbortSignal): Promise<void> {
@@ -494,6 +498,8 @@ export default function (pi: ExtensionAPI) {
     if (s.task) sections.phone_task = renderTask(s.task, s.firstInput?.prompt);
 
     const notes = [...s.problems];
+    /** 宿主机环境问题：不光告诉模型，也要当场弹给人看。 */
+    const errors: string[] = [];
     let phone = "手机控制程序没有启动起来（实例目录里没有它的 control.json），手机工具这次都用不了";
     let frame: Initial["frame"] = null;
     const control = await waitControl(s, CONTROL_WAIT_MS, false, signal);
@@ -503,8 +509,14 @@ export default function (pi: ExtensionAPI) {
         const initial = await ask<Initial>(control, "/initial-observation", signal);
         if (signal.aborted) return;
         notes.push(...initial.problems);
+        errors.push(...(initial.errors ?? []));
+        for (const text of errors) {
+          if (ctx.mode === "tui") ctx.ui.notify(`pi-phone：${text}`, "error");
+          else console.error(`pi-phone：${text}`);
+        }
         frame = initial.frame;
-        phone = initial.phone ? `已绑定 ${initial.phone}` : `未绑定（${initial.unbound_reason}）`;
+        const unbound = initial.unbound_summary ?? initial.unbound_reason;
+        phone = initial.phone ? `已绑定 ${initial.phone}` : `未绑定（${unbound}）`;
         show(ctx, `${label(s)} · ${phoneText(initial)}`);
       } catch (error) {
         if (signal.aborted) return;
@@ -522,9 +534,10 @@ export default function (pi: ExtensionAPI) {
         { deliverAs: "nextTurn" },
       );
     }
-    if (s.told !== phone || notes.length > 0) {
+    if (s.told !== phone || notes.length > 0 || errors.length > 0) {
       const lines = [`[pi-phone] ${s.task ? `任务：${s.task.file}` : s.run ? "没有装载任务" : "开发会话"}`, `手机：${phone}`, `实例目录：${s.instanceRel}`];
       if (notes.length > 0) lines.push("准备过程中的问题：", ...notes.map((note) => `- ${note}`));
+      if (errors.length > 0) lines.push("环境问题（重试没有用，需要人处理）：", ...errors.map((note) => `- ${note}`));
       pi.sendMessage({ customType: "phone_status", content: lines.join("\n"), display: true }, { deliverAs: "nextTurn" });
       s.told = phone;
     }
