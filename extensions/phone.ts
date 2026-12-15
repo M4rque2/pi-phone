@@ -255,7 +255,7 @@ interface Task {
   /** task 文件在工作区里的相对路径。 */
   file: string;
   tools: string[] | null;
-  visited: { type: string; field: string; days: number; max: number } | null;
+  visited: { type: string; fields: string[]; days: number; max: number } | null;
   body: string;
   template: Record<string, unknown> | null;
   images: Part[];
@@ -613,6 +613,25 @@ function snapshot(workspace: string, taskFile: string, instanceDir: string): str
   return problems;
 }
 
+/**
+ * 解析 `visited.field`：逗号分隔的每项是 `<记录类型>.<最外层字段>`，多个字段必须同属一种记录类型。
+ * 例如 `job.title, job.company, job.salary`。格式不对或混了记录类型时返回 null（不开已采清单）。
+ */
+function parseVisited(raw: Front["visited"]): { type: string; fields: string[] } | null {
+  if (!raw?.field) return null;
+  const parsed: { type: string; field: string }[] = [];
+  for (const part of raw.field.split(",")) {
+    const item = part.trim();
+    if (!item) continue;
+    const dot = item.indexOf(".");
+    if (dot <= 0 || dot === item.length - 1) return null;
+    parsed.push({ type: item.slice(0, dot), field: item.slice(dot + 1) });
+  }
+  const type = parsed[0]?.type;
+  if (!type || parsed.some((entry) => entry.type !== type)) return null;
+  return { type, fields: [...new Set(parsed.map((entry) => entry.field))] };
+}
+
 /** 从实例目录里的快照读任务。 */
 function loadTask(instanceDir: string, file: string): Task {
   const { frontmatter, body } = parseFrontmatter<Front>(fs.readFileSync(path.join(instanceDir, "task.md"), "utf8"));
@@ -623,12 +642,12 @@ function loadTask(instanceDir: string, file: string): Task {
     return [{ type: "image", data: data.toString("base64"), mimeType: imageType(data)! }];
   });
   const visited = frontmatter.visited;
-  const [type, field] = visited?.field.split(".") ?? [];
+  const key = parseVisited(visited);
   return {
     name: file.split("/")[1]!,
     file,
     tools: frontmatter.tools ?? null,
-    visited: visited ? { type: type!, field: field!, days: visited.days ?? 7, max: visited.max ?? 200 } : null,
+    visited: visited && key ? { type: key.type, fields: key.fields, days: visited.days ?? 7, max: visited.max ?? 200 } : null,
     body,
     template: readJsonIfExists<Record<string, unknown>>(path.join(instanceDir, "records.template.json")) ?? null,
     images,
@@ -672,15 +691,19 @@ function visitedList(state: State): string | null {
       for (const line of text.slice(0, text.lastIndexOf("\n") + 1).split("\n")) {
         if (!line) continue;
         const entry = JSON.parse(line) as { time: string; type: string; record: Record<string, unknown> | null };
-        const value = entry.type === visited.type ? entry.record?.[visited.field] : null;
-        if (value != null && Date.parse(entry.time) >= cutoff) seen.push({ time: entry.time, value: String(value) });
+        if (entry.type !== visited.type || !entry.record) continue;
+        const values = visited.fields.map((field) => entry.record![field]);
+        // 少一个字段就不进清单：宁可多采一条，也不要拿残缺的值误跳过别的条目
+        if (values.some((value) => value == null) || Date.parse(entry.time) < cutoff) continue;
+        seen.push({ time: entry.time, value: values.map((value) => String(value)).join(" | ") });
       }
     }
   }
   seen.sort((a, b) => a.time.localeCompare(b.time));
   const values = [...new Set(seen.map((item) => item.value))].slice(-visited.max);
   if (values.length === 0) return null;
-  return `已采清单：最近 ${visited.days} 天里这个工作区已经提交过的 ${visited.type}.${visited.field}，共 ${values.length} 项。\n${values.map((v) => `- ${v}`).join("\n")}`;
+  const fields = visited.fields.map((field) => `${visited.type}.${field}`).join("、");
+  return `已采清单：最近 ${visited.days} 天里这个工作区已经提交过的 ${fields}（每项按这个顺序用 | 拼成），共 ${values.length} 项。\n${values.map((v) => `- ${v}`).join("\n")}`;
 }
 
 // ------------------------------------------------------------------ 控制通道（§7.4）

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **已采清单支持多字段组合**（`extensions/phone.ts`、`docs/design.md`）：`visited.field` 可以用逗号声明同一种记录类型的多个顶层字段，例如 `job.title, job.company, job.salary`；清单每项按声明顺序用 `|` 拼接。用于没有稳定 id 的页面按组合值去重，任一字段缺失的记录不进清单。
+
 ### Changed
 
 - **pi 适配基线**：适配和安装基线从 pi 1.7.0 升到 1.10.0；最低支持 1.7.0，已验证 1.7.0、1.8.0、1.10.0。`package.json` 的 `peerDependencies` 仍为 `*`，开发依赖固定为 `1.10.0`；`scripts/bootstrap.ps1` 按 1.10.0 安装，`scripts/doctor.mjs` 把已验证版本报告为正常、其他版本提示安装基线。
