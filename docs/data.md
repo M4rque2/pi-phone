@@ -178,23 +178,43 @@ pi-phone 采到的数据只写本机硬盘。把数据送到远程（Kafka、数
 - `needs_operator` 为 `true` 表示模型请求了人工接管，还没有人回复。请求的内容在 `handoffs.jsonl` 里最后一条 `event: "requested"`：`reason`、`required_operation`、`phone`、`session_file`。继续时在原工作区目录下运行 `pi --session "<session_file>" --model <模型> -p "<回复>"`。
 - `session_file` 要留到这个实例不再需要继续为止。
 
+## observation 元数据
+
+每次观察的元数据出现在首帧消息、`mcp__phone__gui_observe` 的结果和 `mcp__phone__gui_action` 的回执里：
+
+- `observation_id`、`time`、`activity`、`task_depth`、`screen_change`、`previous_expectation` 等字段沿用原义。
+- `width` / `height` 是**模型实际看到的那张图**（frame）的像素尺寸；`device_width` / `device_height` 是设备像素尺寸。`width` / `height` 的名称不变，但阶段 2 起不再一定是设备尺寸。
+- `coordinate_space` 是这张图对应视图的坐标空间：pi 模式下是 `image_px` 或 `norm1000`；独立使用 MCP 时是 `device_px`。`coordinate_space_source` 是空间解析来源（`builtin` / `config` / `fallback`），`model` 是解析时使用的模型 id。
+- 坐标校验、`gui_tree` 的 bounds 和动作回执里的 `action` 坐标都按这个 view 计算；旧 observation 不能在新模型的空间下执行。
+
 ## `actions.jsonl`
 
-一行是一次 `mcp__phone__gui_action`（或 `mcp__phone__adb_shell`）：
+一行是一次 `mcp__phone__gui_action`（或 `mcp__phone__adb_shell`）。pi 模式下 `gui_action` 行由 extension 在模型视图层写完整记录；独立使用 MCP 时由 MCP 写设备像素的版本。
 
 ```json
 { "id": "…", "time": "…", "expectation": "打开系统设置首页",
   "execution_status": "adb_completed", "observation_status": "captured", "effect_status": "unverified",
-  "action": { "type": "open", "app": "com.android.settings" },
+  "action": { "type": "click", "coordinate": [450, 1000] },
   "previous_observation_id": "obs-1", "observation_id": "obs-2",
-  "width": 720, "height": 1560, "coordinate_space": "norm1000", "activity": "com.android.settings/.Settings",
-  "task_depth": 1, "screen_change": 0.992 }
+  "previous_expectation": "打开系统设置首页",
+  "width": 900, "height": 2000, "device_width": 1080, "device_height": 2400,
+  "coordinate_space": "image_px", "coordinate_space_source": "builtin", "model": "…",
+  "activity": "com.android.settings/.Settings", "task_depth": 1, "screen_change": 0.992,
+  "source": {
+    "observation_id": "obs-1", "width": 900, "height": 2000,
+    "device_width": 1080, "device_height": 2400,
+    "coordinate_space": "image_px", "model": "…"
+  },
+  "mapped": { "coordinate": [540, 1200] } }
 ```
 
 - `execution_status`：`adb_completed` 命令执行了；`adb_failed` 失败；`unknown` 超时，不确定有没有执行。它不表示动作达到了目的，`effect_status` 永远是 `unverified`。
 - `previous_observation_id` / `observation_id` 对应 `screenshots/` 里动作前后的两张截图。`screen_change` 是前后两张图的像素差异比例。
-- `width` / `height` 是动作后那张截图（缩放后）的像素尺寸，`coordinate_space` 是这张截图对应的坐标空间，目前恒为 `norm1000`。
-- 动作里的坐标是 0..1000 的整数归一化坐标，横、纵轴分别按截图的宽、高归一化；非整数或越界的坐标会被拒绝，不执行。
+- `width` / `height` 是动作后那张截图在模型视图里的像素尺寸（`frame`），`device_width` / `device_height` 是设备像素尺寸；`coordinate_space` 是动作后视图的坐标空间（`image_px` 或 `norm1000`），`coordinate_space_source` 是解析来源（`builtin` / `config` / `fallback`），`model` 是解析空间时使用的模型 id。
+- `action` 里保存模型发出的原始参数和原始坐标；`mapped` 是换算后的设备像素。`swipe` 的 `mapped` 用 `start` / `end` 两个键。原始坐标的空间由 `source.coordinate_space` 声明，动作依据的是 `source` 那一帧的尺寸。真正发给 MCP 的动作即使执行失败也会记录 `source` / `mapped`；被 extension 校验拦截、没有执行的请求不写动作行。
+- 动作坐标必须是整数且在当前空间范围内；非整数、越界会被拒绝，不执行。`image_px` 是当前 frame 的像素，`norm1000` 是 0..1000 的归一化坐标。
+- 阶段 1（0.1.2）的旧记录没有 `source`、`device_width` / `device_height` 和 `mapped`。读取旧记录时按其中的 `coordinate_space: "norm1000"` 解释 `action` 里的原始点；无法仅从记录还原当时的精确设备落点。
+- 独立使用 MCP（没有 pi extension）时，observation 的 `coordinate_space` 是 `device_px`，`action` 和 `mapped` 的坐标都是设备像素，没有模型视图层字段。
 - `mcp__phone__adb_shell` 的行只有 `action: {"type": "adb_shell", "command": "…"}` 和 `exit_code`。
 
 ## 清理

@@ -130,7 +130,7 @@ MCP 只做设备层：坐标一律是设备像素，返回原始分辨率截图�
 
 - `src/coordinate.ts` 不依赖 pi/adb，可单测，编译到 `dist/` 供 extension 导入：
   - `Space = "image_px" | "norm1000"`；
-  - 厂家表与 `resolveSpace(modelId, config)`；
+  - 模型家族表与 `resolveSpace(modelId, config)`；
   - 模型坐标→设备像素、设备区间→模型空间 bounds 的正反映射。
 - 模型可见的每个 observation 对应一个视图：
 
@@ -169,21 +169,22 @@ norm1000: dx = clamp(round(n / 1000 * D), 0, D - 1)
 
 ### 2.3 坐标空间解析与校验
 
-**厂家判定规则**（按 token 扫描整个模型 id，不能只看前缀——经网关或转售平台访问时，id 常带平台命名空间前缀，厂家名在中间，如 `<平台>-qwen4-max`、`<平台>-kimi-k3_1-pro`）：
+**模型家族判定规则**（按分隔符切 token，匹配模型家族名；公司名或平台前缀不参与判定）：
 
-| 厂家 | 默认空间 |
+| 模型家族 | 默认空间 |
 |---|---|
-| Anthropic、OpenAI、智谱 GLM、DeepSeek | `image_px` |
-| Qwen、Kimi、Google | `norm1000` |
+| Claude、GPT / o 系列、GLM、DeepSeek | `image_px` |
+| Qwen、Kimi、Gemini / Gemma / PaLM | `norm1000` |
 | 未识别 | `norm1000`（兜底），并标注“未标定” |
 
 解析细节：
 
-- 按 `/`、`-`、`_`、`.`、空格等分隔符切 token，识别厂家名字或别名后取**最靠右**的一个，避免被平台前缀里出现的其他厂家名带偏；模型名里的版本号如 `qwen3_8`、`v4_1` 仍能识别。
-- 别名要覆盖实际 id：Claude→Anthropic，GPT / chatgpt→OpenAI，GLM→智谱，DeepSeek→DeepSeek，Qwen→Qwen，Kimi→Kimi，Gemini / Gemma→Google。
+- 按 `/`、`-`、`_`、`.`、空格等分隔符切 token，识别模型家族名后取**最靠右**的一个；模型名里的版本号如 `qwen3_8`、`v4_1` 仍能识别。
+- 家族名要覆盖实际 id：Claude→Anthropic，GPT / chatgpt / o 系列→OpenAI，GLM→智谱，DeepSeek，Qwen，Kimi，Gemini / Gemma / PaLM→Google。
+- **OpenAI 和 Anthropic 全系用 `image_px`，Kimi 和 Google 全系用 `norm1000`。**
 - **Qwen 按版本拆。** Qwen2 和 Qwen2.5 是处理后图片像素（`image_px`），Qwen3 起才是 0..999（`norm1000`）。
 - **DeepSeek 配 `image_px`。** 它在部分大帧上会自发输出千分，这是已知风险；本阶段不做帧级检测、告警或自动改判，由模型按提示遵守单位，误点/点击失效问题另开 plan。
-- 已知不遵从像素提示的模型（Gemma 4 31B IT、Qwen3.8-Flash、Kimi K3.1 Pro、Gemini 4 Argon / Carbon）仍落在上面的厂家 `norm1000` 分支，不另做逐轴混合检测。
+- 已知不遵从像素提示的模型（Gemma 4 31B IT、Qwen3.8-Flash、Kimi K3.1 Pro、Gemini 4 Argon / Carbon）仍落在上面的家族 `norm1000` 分支，不另做逐轴混合检测。
 
 校验在 extension 换算前做：
 
@@ -236,20 +237,20 @@ norm1000: dx = clamp(round(n / 1000 * D), 0, D - 1)
 
 ### 2.7 配置
 
-- 内置厂家表放 `src/coordinate.ts`。`phone.config.json` 新增可选的顶层对象 `coordinate_space`，按模型覆盖：
+- 内置模型家族表放 `src/coordinate.ts`。`phone.config.json` 新增可选的顶层对象 `coordinate_space`，按模型覆盖：
 
 ```json
-{ "coordinate_space": { "kivy-qwen3_8-flash": "norm1000", "*": "norm1000" } }
+{ "coordinate_space": { "qwen3_8-flash": "norm1000", "*": "norm1000" } }
 ```
 
-  键按 `ctx.model.id` 精确匹配，`*` 作为未精确匹配模型的兜底；优先级：精确覆盖 > `*` 覆盖 > 内置厂家表 > `norm1000` 兜底。非法值直接报错，不静默回退。
+  键按 `ctx.model.id` 精确匹配，`*` 作为未精确匹配模型的兜底；优先级：精确覆盖 > `*` 覆盖 > 内置模型家族表 > `norm1000` 兜底。非法值直接报错，不静默回退。
 - 只在 extension 读取和解析，MCP 不知道配置。解析结果、模型 id 和来源写进每条 observation meta 和 actions 记录，便于排障。
 
 ### 2.8 测试、文档与验收
 
 - 增加 `node:test`（或等价）和 `npm test`。`scripts/mcp-smoke.mjs` 只打印不断言，且现在按设备像素调用，不能代替单元测试。
 - 单元测试覆盖：
-  - 厂家 token 匹配：带平台命名空间前缀的 id、前缀本身含其他厂家名、最右匹配、Qwen2.5 的版本例外、未识别兜底；
+  - 模型家族 token 匹配：OpenAI/Anthropic 全系像素、Kimi/Google 全系千分、Qwen2.5 的版本例外、公司名本身不判定、未识别兜底；
   - 配置覆盖优先级与非法值；
   - 缩放：模型限制缺失时走默认值、只缩小不放大、frame 取实际返回尺寸、`maxBytes` 导致进一步缩小后的 frame 仍正确；
   - 两条映射的边界值（`image_px` 的 `0` / `I-1`，`norm1000` 的 `0` / `1000`）、非整数拒绝、swipe 两端；
@@ -274,7 +275,7 @@ norm1000: dx = clamp(round(n / 1000 * D), 0, D - 1)
 - 取至少 100 个有人工标注点击框的真实任务目标，覆盖评论、点赞、分享、底栏、返回、小字和相邻按钮。固定模型快照、模板、图片字节、历史和图像解码设置，每个目标独立请求，只记录拟执行点。
 - 主指标是**首个动作映射到设备后是否落入正确的点击框**。无效、越界、拒答都计失败；另单列误中邻近控件率、P95 中心偏差、重试次数、延迟和图片 token。
 - 按截图分组做配对 bootstrap，只有像素方案首击命中率提升的 95% 区间下界大于零、且相邻误点率没有上升，才为对应模型切换配置；差异不明就扩样或保留旧默认。
-- 本阶段先完成上述能力和配置覆盖；2.3 的厂家表是目标默认值，是否随版本自动启用 `image_px` 以本节结果为准，未通过时用 `coordinate_space` 覆盖验证。
+- 本阶段先完成上述能力和配置覆盖；2.3 的模型家族表是目标默认值，是否随版本自动启用 `image_px` 以本节结果为准，未通过时用 `coordinate_space` 覆盖验证。
 - 上线前用少量无副作用的真机任务确认回执、滑动和 `gui_tree` 一致。模型别名更新、网关变更或图像预算改变后重测。
 
 ---
@@ -283,4 +284,4 @@ norm1000: dx = clamp(round(n / 1000 * D), 0, D - 1)
 
 1. 阶段 1 全部任务 + 验收 → 合入，版本 bump 到 0.1.2。
 2. 阶段 2 按 2.1 → 2.2/2.3 → 2.4/2.5 → 2.6/2.7 → 2.8 的顺序，每步可独立合并；默认值的启用按 2.9。
-3. 每次模型别名更新、网关变更或图像预算调整后重跑 `coord-probe`，把结果写回厂家表。
+3. 每次模型别名更新、网关变更或图像预算调整后重跑 `coord-probe`，把结果写回模型家族表。

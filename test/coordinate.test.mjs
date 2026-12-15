@@ -10,45 +10,56 @@ import {
 } from "../dist/coordinate.js";
 import { DEFAULT_IMAGE_LIMITS, limitsForModel } from "../dist/view.js";
 
-test("resolveSpace: 厂家表与平台前缀", () => {
+test("resolveSpace: 模型家族表", () => {
   const cases = [
-    ["claude-haiku-5-5", "image_px", "builtin"],
-    ["oceanbase-claude-haiku-5-5", "image_px", "builtin"],
-    ["azure-gpt-6-luna", "image_px", "builtin"],
-    ["kivy-glm-5_4", "image_px", "builtin"],
-    ["kivy-tencent-deepseek-v4_1-flash-1017", "image_px", "builtin"],
-    ["kivy-qwen3_8-27b", "norm1000", "builtin"],
-    ["kivy-qwen3_8-flash", "norm1000", "builtin"],
-    ["kivy-qwen4-max", "norm1000", "builtin"],
-    ["baidu-kimi-k3_1-pro", "norm1000", "builtin"],
-    ["google-gemini-4-argon", "norm1000", "builtin"],
-    ["kivy-gemma-4-31b-it", "norm1000", "builtin"],
+    ["claude-haiku-5-5", "image_px", "anthropic"],
+    ["gpt-6-luna", "image_px", "openai"],
+    ["glm-5_4", "image_px", "zhipu"],
+    ["deepseek-v4_1-flash-1017", "image_px", "deepseek"],
+    ["qwen3_8-27b", "norm1000", "qwen"],
+    ["qwen3_8-flash", "norm1000", "qwen"],
+    ["qwen4-max", "norm1000", "qwen"],
+    ["kimi-k3_1-pro", "norm1000", "kimi"],
+    ["gemini-4-argon", "norm1000", "google"],
+    ["gemma-4-31b-it", "norm1000", "google"],
   ];
-  for (const [id, space, source] of cases) {
+  for (const [id, space, vendor] of cases) {
     const result = resolveSpace(id);
     assert.equal(result.space, space, id);
-    if (source === "builtin") assert.equal(result.source, "builtin", id);
+    assert.equal(result.vendor, vendor, id);
+    assert.equal(result.source, "builtin", id);
     assert.equal(result.calibrated, true, id);
   }
 });
 
+test("resolveSpace: OpenAI/Anthropic 全系像素，Kimi/Google 全系 1000", () => {
+  for (const id of ["gpt-6-luna", "gpt-5", "o1", "o3-mini", "o4-mini", "o5", "chatgpt-4o", "claude-haiku-5-5", "claude-opus-5"]) {
+    assert.equal(resolveSpace(id).space, "image_px", id);
+  }
+  for (const id of ["kimi-k3_1-pro", "kimi-k2.5", "gemini-4-argon", "gemini-4-carbon", "gemini-4-neon", "gemma-4-31b-it", "palm-2"]) {
+    assert.equal(resolveSpace(id).space, "norm1000", id);
+  }
+});
+
 test("resolveSpace: Qwen2.5 与 Qwen3 的版本例外", () => {
-  assert.equal(resolveSpace("kivy-qwen2_5-vl").space, "image_px");
   assert.equal(resolveSpace("qwen2.5-vl").space, "image_px");
+  assert.equal(resolveSpace("qwen2_5-vl").space, "image_px");
   assert.equal(resolveSpace("qwen2-vl").space, "image_px");
   assert.equal(resolveSpace("qwen3-vl").space, "norm1000");
   assert.equal(resolveSpace("qwen-vl-max").space, "norm1000");
 });
 
-test("resolveSpace: 平台前缀含其他厂家名时取最靠右匹配", () => {
-  assert.equal(resolveSpace("openai-qwen4-max").space, "norm1000");
-  assert.equal(resolveSpace("google-gpt-6-luna").space, "image_px");
-  assert.equal(resolveSpace("anthropic-deepseek-v4").space, "image_px");
-  assert.equal(resolveSpace("kivy-google-qwen3_8-flash").space, "norm1000");
+test("resolveSpace: 只认模型家族，公司名本身不判定", () => {
+  for (const id of ["anthropic", "openai", "google", "zhipu", "moonshot"]) {
+    const result = resolveSpace(id);
+    assert.equal(result.source, "fallback", id);
+    assert.equal(result.calibrated, false, id);
+    assert.equal(result.vendor, null, id);
+  }
 });
 
 test("resolveSpace: 未识别模型兜底 norm1000 并标记未标定", () => {
-  const result = resolveSpace("kivy-some-new-model");
+  const result = resolveSpace("some-new-model");
   assert.equal(result.space, "norm1000");
   assert.equal(result.source, "fallback");
   assert.equal(result.calibrated, false);
@@ -56,11 +67,11 @@ test("resolveSpace: 未识别模型兜底 norm1000 并标记未标定", () => {
 });
 
 test("配置覆盖：精确 id > * > 内置表 > 兜底", () => {
-  const overrides = { "kivy-qwen3_8-flash": "image_px", "*": "norm1000" };
-  const exact = resolveSpace("kivy-qwen3_8-flash", overrides);
+  const overrides = { "qwen3_8-flash": "image_px", "*": "norm1000" };
+  const exact = resolveSpace("qwen3_8-flash", overrides);
   assert.deepEqual([exact.space, exact.source], ["image_px", "config"]);
 
-  const star = resolveSpace("azure-gpt-6-luna", overrides);
+  const star = resolveSpace("gpt-6-luna", overrides);
   assert.deepEqual([star.space, star.source], ["norm1000", "config"]);
 });
 

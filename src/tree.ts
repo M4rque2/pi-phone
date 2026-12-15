@@ -33,13 +33,12 @@ function prune(node: UiNode): UiNode[] {
 }
 
 /**
- * 把 `uiautomator dump` 的原始 XML 压缩成多行、带缩进的文本：只留有文字、描述、resource-id 或可交互的节点，
- * 区域坐标换算成 0..1000。width / height 是手机屏幕的像素尺寸。
+ * 把 `uiautomator dump` 的原始 XML 压缩成多行、带缩进的文本：只留有文字、描述、resource-id 或可交互的节点。
+ * 区域坐标保留设备像素；模型空间的换算由 extension 做。
  */
-export function compressUiTree(xml: string, width: number, height: number, header: string): { text: string; nodes: number } {
+export function compressUiTree(xml: string, header: string): { text: string; nodes: number } {
   let count = 0;
   const lines = [`<!-- ${header} -->`];
-  const scale = (value: string, size: number) => Math.round((Number(value) / size) * 1000);
 
   const emit = (node: UiNode, depth: number) => {
     count++;
@@ -50,7 +49,7 @@ export function compressUiTree(xml: string, width: number, height: number, heade
     if (a["resource-id"]) parts.push(`id="${a["resource-id"].split(":id/").at(-1)}"`);
     for (const flag of FLAGS) if (a[flag] === "true") parts.push(`${flag}="true"`);
     const b = /\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]/.exec(a.bounds ?? "");
-    if (b) parts.push(`bounds="[${scale(b[1]!, width)},${scale(b[2]!, height)}][${scale(b[3]!, width)},${scale(b[4]!, height)}]"`);
+    if (b) parts.push(`bounds="[${b[1]},${b[2]}][${b[3]},${b[4]}]"`);
     const indent = "  ".repeat(depth);
     if (node.children.length === 0) {
       lines.push(`${indent}<node ${parts.join(" ")}/>`);

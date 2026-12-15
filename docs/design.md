@@ -97,7 +97,7 @@ pi（任何模式）
 
 | 层 | 与设备无关的约定 | 手机专属、网页端要另做的 |
 |---|---|---|
-| 操作 | 观察返回截图和 `observation_id`；动作带 `observation_id` 和 `expectation`，返回执行回执和新截图；坐标用 0..1000；人工接管 | ADB、输入法、activity 与回退栈、设备锁与分配 |
+| 操作 | 观察返回截图、`observation_id` 和 `coordinate_space`；动作带 `observation_id` 和 `expectation`，返回执行回执和新截图；MCP 的设备层只接收设备像素，模型视图层的坐标空间和换算由宿主适配层负责；人工接管 | ADB、输入法、activity 与回退栈、设备锁与分配 |
 | 数据 | `mcp__phone__record_append`、`mcp__phone__capture_status`、实例目录、数据流文件的记录格式 | Frida hook（网页端改用浏览器自带的网络拦截） |
 | pi 侧 | `--task`、变量、隐藏工具、首帧自动注入、截图窗口 | `--phone` |
 
@@ -527,14 +527,15 @@ observation / action / prediction 链条全部走文字，截图只用于当前�
 
 #### 截图缩放与坐标
 
-给模型的截图由 `mcp__phone__gui_observe` 缩放，不依赖 pi 的自动缩放。
+手机控制程序只做设备层：`mcp__phone__gui_observe` / `gui_action` 返回或接收原始分辨率的截图和设备像素坐标，observation 元数据的 `coordinate_space` 是 `device_px`。给模型看的截图缩放、坐标空间选择和坐标换算由 pi extension 的模型视图层做。
 
-- **缩放比例在绑定手机后的第一次截图时算一次，之后一直用它。** 一次运行里每张截图的分辨率不会变。
-- **比例是一个整数除数**：取能让最长边落在 1000–2000 px 之间的最小整数，也就是 `ceil(最长边 / 2000)`；宽和高都除以它。例如 1080×1920 除以 1，原样；1080×2400 除以 2，得 540×1200；1440×3200 除以 2，得 720×1600。屏幕最长边不到 1000 px 时除数是 1，不放大。
-- **`mcp__phone__gui_action` 等动作工具用同一个变量换算坐标。** 模型给的仍是 0..1000 的整数归一化坐标（§12.1），程序先对应到缩放后的图上，再乘这个除数得到手机的真实像素。看图和落点用的是同一个比例，不会对不上。
-- **截图尺寸明示给模型。** 每条 observation 的元数据带 `width` / `height`（缩放后截图的像素尺寸）和 `coordinate_space`（目前恒为 `norm1000`）；系统提示写明本次运行开始时的截图尺寸，并要求以每条 observation 的 `width` / `height` 为准。
-- 原始分辨率的截图存在实例目录的 `screenshots/`，供事后分析和裁剪媒体用；进模型上下文的只有缩放后的图。
-- 重新绑定到另一台手机时重新计算。
+- **模型视图层**（§7.2）按当前模型的 `inputLimits.images.resize` 等比缩小截图，只缩不放；缺失时用 pi 默认的 2000×2000、4.5 MiB base64、jpegQuality 80。`width` / `height` 是模型实际看到的 frame 尺寸，`device_width` / `device_height` 是设备像素尺寸。输出已经满足模型限制，pi 后面不会再缩一次。
+- **每个 observation 有自己的视图**：设备尺寸、frame 尺寸、坐标空间（`image_px` 或 `norm1000`）和模型。截图缩放不再有绑定期间固定的整数除数 `d`，旋转、换模型、换模型限制都按当次观察重新计算。
+- **坐标换算在 extension 里做。** `image_px` 是当前 frame 的整数像素，按像素中心映射到设备：`floor((i + 0.5) * D / I)`；`norm1000` 直接映射到设备尺寸，与缩放无关。坐标必须是整数且在当前空间范围内，越界、非整数一律拒绝，不执行动作。`mcp__phone__gui_action` 只在 extension 换算成设备像素后才到 MCP。
+- **MCP 不按模型换算**。工具 schema 和工具描述只说“坐标空间见当前 observation 的 `coordinate_space`”，不写死单位。独立使用 MCP 时模型看到的是 `device_px`；pi 里模型看到的是 extension 改写后的 observation。
+- **系统提示**按当前模型解析出的空间生成两套文案，写明本次运行开始时的截图尺寸，并要求以每条 observation 的 `width` / `height` 为准。模型没有首帧（未绑定、首帧失败）时仍按模型空间生成提示。
+- 原始分辨率的截图存在实例目录的 `screenshots/`，供事后分析和裁剪媒体用；进模型上下文的只有当前模型的 frame 图。
+- 空间切换（模型变化或配置变化）时 extension 清空旧视图缓存，强制重新取首帧，旧 observation 作废。
 
 #### 首帧自动注入
 
@@ -762,7 +763,7 @@ extension 取首帧走的通道见 §7.4。
 - 自动首帧用 `customType: phone_initial_observation` 标识，按普通截图参与窗口，不随参考图永久保留。
 - 哪些工具结果算"截图"按约定识别（`mcp__phone__gui_observe`、`mcp__phone__gui_action` 的结果和自动首帧），不写死成手机专属的判断，网页端套壳后同样适用。
 - 不做任何语义释放、不做树结构 enter/leave 驱动的保留策略。
-- 截图的缩放是 `mcp__phone__gui_observe` 自己的行为（§6.1），进上下文的图已经缩过，这里不再处理图片大小。
+- 截图的模型视图缩放由 extension 在工具结果进入上下文前完成（§6.1），进上下文的图已经符合当前模型限制，这里不再处理图片大小。
 - pi 的 `context` hook 改动消息列表后对提示缓存有什么影响，以实测为准。
 
 **为什么不做"LLM 自行决定保留哪些截图"**：截图只有三个用途：对最新一张执行动作、拿上一张对照动作效果、（看似需要的）作为祖先页面的最新视图。第三个用途实际是**遍历记忆**，应当是文字（工具调用和工具结果里的文本），用图片记文字的事没有意义。拆开之后截图窗口退化成按张数裁剪。
@@ -772,7 +773,7 @@ extension 取首帧走的通道见 §7.4。
 extension 的事件处理器不能调用工具（pi 只在工具执行上下文里提供 `executeTool`），而已绑定手机的新进程启动或 handoff 后恢复时，首条输入需要一张真实首帧，所以需要一条旁路：
 
 - 手机控制程序启动后在 127.0.0.1 上开一个带 token 的控制端口，把地址、token、本次进程标识和手机准备的状态写进实例目录下的 `control.json`。
-- extension 在 `before_agent_start` 读这个文件，等手机准备有了结果后请求"需要首帧就给我一张"；是否需要由 server 判断（已绑定手机，且新进程尚未交付首帧或正从 handoff 恢复）。
+- extension 在 `before_agent_start` 读这个文件，等手机准备有了结果后请求"需要首帧就给我一张"；是否需要由 server 判断（已绑定手机，且新进程尚未交付首帧或正从 handoff 恢复）。模型或坐标空间发生变化时，extension 带 `?fresh=1` 请求强制重新截图（绕过 5 秒复用），并清空本地的 observation 视图缓存。
 - 手机准备出了问题时，`control.json` 只表示准备到了哪个阶段；具体哪一步失败、什么原因，看实例目录的 `instance.json`，以及 `/initial-observation` 返回给 extension 的 `problems`。手机控制程序本身没启动起来时没有这个文件，extension 报告的就是这一点。
 
 ## 8. 手机：注册表、分配、锁、绑定
@@ -1080,7 +1081,7 @@ GUI 导航是**带回退栈的有向图**，树只是 DFS 留下的生成树，�
 
 理由：
 
-1. 不变量只能在封装层保证：`observation_id` 过期检查、0..1000 → 像素换算（模型看到的是手机控制程序缩放后的图，不需要知道真实分辨率，§6.1）、动作后 settle + 自动截图 + `screen_change`、熄屏唤醒、Unicode 输入走 ADB Keyboard、app 别名 → 包名。
+1. 不变量只能在封装层保证：`observation_id` 过期检查、模型坐标空间 → 设备像素换算（模型视图层，§6.1）、动作后 settle + 自动截图 + `screen_change`、熄屏唤醒、Unicode 输入走 ADB Keyboard、app 别名 → 包名。
 2. 动作空间是研究对象：GUI 专用模型是在固定动作空间上训练的；OpenAI / Anthropic / Gemini 的 computer-use 也都是固定词表。
 3. 手机动作统一经过封装层，日志格式统一。
 4. 真机登着账号。
@@ -1089,14 +1090,14 @@ GUI 导航是**带回退栈的有向图**，树只是 DFS 留下的生成树，�
 
 | action | 说明 |
 |---|---|
-| `click` / `long_press` / `double_tap` | 坐标是 0..1000 的整数，横、纵轴分别按整张截图的宽、高归一化，与截图缩放的比例无关（§6.1）；非整数、越界一律拒绝 |
+| `click` / `long_press` / `double_tap` | 坐标是当前 observation 的 `coordinate_space` 声明的整数坐标：`image_px` 是本帧截图像素，`norm1000` 是 0..1000 归一化坐标（§6.1）；非整数、越界一律拒绝 |
 | `swipe` | 起点、终点、duration；drag 用长 duration 表达，不单列 |
 | `type` | 不隐含 Enter |
 | `key` | `Back` / `Home` / `Enter` / `AppSwitch` / `Delete` |
 | `open` | app 别名或包名 |
 | `wait` | |
 
-只读工具（不会使 observation 失效）：`mcp__phone__gui_tree`，即 `uiautomator dump` 压缩后的层级，给出精确文本、resource-id、可点击区域，区域坐标换算成和动作一样的 0..1000；结果落盘，返回路径，模型用 `read` 读（§6.1）。设备上的临时文件是 `/data/local/tmp/pi-phone-ui.xml`。界面还在动的时候 `uiautomator dump` 可能拿不到层级，这时如实报错。`activity` 已在观察元数据里，不单独做工具。
+只读工具（不会使 observation 失效）：`mcp__phone__gui_tree`，即 `uiautomator dump` 压缩后的层级，给出精确文本、resource-id、可点击区域，区域坐标换算成和动作一样的坐标空间（`coordinate_space`）；结果落盘，返回路径，模型用 `read` 读（§6.1）。设备上的临时文件是 `/data/local/tmp/pi-phone-ui.xml`。界面还在动的时候 `uiautomator dump` 可能拿不到层级，这时如实报错。`activity` 已在观察元数据里，不单独做工具。
 
 做屏幕提取的任务还需要"读剪贴板"和"保存媒体"这两类能力（§4.1 要素 4），词表里没有，也还没有实现（待定）。真机上确认过的事实：读剪贴板要靠一个装在手机上的辅助 Activity，在前台、拿到窗口焦点时读，后台读不到，`adb shell cmd clipboard` 在测试机上不可用；保存媒体可以用截图裁剪，让 app 保存后再从手机拉取还没测。
 
@@ -1196,7 +1197,7 @@ package 里**不带任何具体 app 的适配**；hook 这类适配写在使用�
 
 #### 发布渠道
 
-- **npm**：`pi install npm:pi-phone`（可加 `@<版本>`）。发布时在发布者机器上构建，`dist/` 打进 npm 包。进包的文件由 `package.json` 的 `files` 白名单列出：`dist/`、`extensions/`、`skills/`、`scripts/`、`docs/setup.md`、`docs/data.md`、`README.md`、`README.zh-CN.md`、`LICENSE`。本文档 `docs/design.md` 只放在 GitHub 上，不进 npm 包。
+- **npm**：`pi install npm:pi-phone`（可加 `@<版本>`）。发布时在发布者机器上构建，`dist/` 打进 npm 包。进包的文件由 `package.json` 的 `files` 白名单列出：`dist/`、`extensions/`、`skills/`、`scripts/`、`docs/setup.md`、`docs/data.md`、`docs/preview.jpg`、`README.md`、`README.zh-CN.md`、`CHANGELOG.md`、`LICENSE`。本文档 `docs/design.md` 只放在 GitHub 上，不进 npm 包。
 - **GitHub**：`pi install git:github.com/M4rque2/pi-phone`（可加 `@<标签>`，例如 `@v0.1.0`）。pi 通过 git 安装时只执行 `npm install --omit=dev`，不装 TypeScript 这类开发依赖，也没有构建这一步，所以 `dist/` 必须提交在发布标签里。`pi update` 会清掉安装目录里未跟踪的文件，不能指望装完之后再手工构建。
 - **本地目录**：`pi install <目录>`。开发者用；到不了 npm 和 GitHub 的机器，可以拷贝一份装好依赖的目录再这样装。
 - `package.json` 带 `pi-package` 关键词，会出现在 pi.dev 的公开包目录里。
@@ -1277,7 +1278,9 @@ pi-phone/                     # 仓库根 = package 根
     capture.ts                # 抓包模块，属于手机控制程序
     devices.ts                # 设备注册表与 adb devices 状态
     phone.ts                  # 单台手机的 adb 操作
-    png.ts                    # 截图解码、缩放、像素差异
+    coordinate.ts             # 坐标空间解析、正反映射（纯逻辑）
+    view.ts                   # 模型视图的图片限制与观察视图
+    png.ts                    # 截图解码、内部差异缩略图、像素差异
     tree.ts                   # uiautomator 层级压缩
     records.ts                # 记录模板的结构校验
     binding.ts                # 会话/实例的绑定记录
@@ -1312,7 +1315,7 @@ pi-phone/                     # 仓库根 = package 根
   - 恢复时实际重新截图并使用不同的 `observation_id`，同时沿用原实例目录和数据流文件。模拟操作员停在详情页，验证同进程续跑、进程级恢复与 MCP 重连的首帧均保留该页；检查退出与恢复的设备命令均未发送 Home 或启动应用。
   - `mcp__phone__gui_action` 的文本与图片进入后续模型请求，下一次 `mcp__phone__gui_action` 能用其返回的 `observation_id` 推进。
   - 截图窗口保留预期的前后图和 task 参考图，首帧最终按 K 裁剪。
-  - 截图缩放：给模型的图最长边在 1000 到 2000 px 之间，原始分辨率的截图在实例目录里；按 0..1000 坐标发出的动作落在真机上预期的位置。
+  - 截图缩放与坐标：给模型的图不超过当前模型的 `inputLimits.images.resize`，原始分辨率的截图在实例目录里；按当前 observation 的 `coordinate_space` 发出的动作落在真机上预期的位置，`gui_tree` 与动作同一空间。
   - `mcp__phone__gui_tree` 和 `mcp__phone__capture_get` 的结果落盘，工具结果里只有工作区内的相对路径，模型用 `read` 能读到。
   - 提示词和给模型的工具结果里不出现 ADB serial 和手机号。
 - **变量测试**：首条消息整段替换进系统提示里 task prompt 的 `{{参数}}`；没有占位时首条消息只是普通消息；恢复会话沿用记录的值。

@@ -27,8 +27,7 @@ const server = new McpServer(
         ? "抓包是可选的：接好之后，app 的接口响应里只有 apps/<app>/capture.json 清单内的写进实例目录的 capture.jsonl。"
         : "抓包是可选的：这个会话没有任务，接好之后 app 的全部接口响应都写进实例目录的 capture-explore.jsonl，用来摸清有哪些接口。",
       hasTemplate ? "本次会话有记录模板，采到的数据用 record_append 提交。" : "本次会话没有记录模板，不提供 record_append。",
-      "坐标一律是 0..1000 的整数归一化坐标，不是截图的像素：横、纵轴分别按当前 observation 截图的 width、height 归一化。(0,0) 是左上角，(1000,1000) 是右下边界，(500,500) 是中心。",
-      "每帧截图的实际像素尺寸见每次 observation 的 width/height，以它为准。",
+      "坐标空间见当前 observation 的 coordinate_space；width/height 是该 observation 附带截图的像素尺寸。",
     ].join("\n"),
   },
 );
@@ -50,7 +49,7 @@ async function reply(fn: () => ToolOutput | Promise<ToolOutput>) {
   }
 }
 
-const point = (what: string) => z.array(z.number()).describe(`${what}，[x, y]，0..1000 的整数，按当前 observation 的 width/height 归一化`);
+const point = (what: string) => z.array(z.number()).describe(`${what}，[x, y]，整数，坐标空间见当前 observation 的 coordinate_space`);
 
 server.registerTool(
   "gui_observe",
@@ -92,7 +91,7 @@ server.registerTool(
 server.registerTool(
   "gui_tree",
   {
-    description: "把当前屏幕的界面层级（文字、描述、resource-id、可交互属性、0..1000 的区域坐标）写到实例目录的 ui/ 下，返回文件路径，用 read 读。不改变屏幕，不让 observation 失效。界面一直在动（视频、动画）时可能拿不到。",
+    description: "把当前屏幕的界面层级（文字、描述、resource-id、可交互属性、区域坐标）写到实例目录的 ui/ 下，返回文件路径，用 read 读。区域坐标的空间见当前 observation 的 coordinate_space 和文件头。不改变屏幕，不让 observation 失效。界面一直在动（视频、动画）时可能拿不到。",
     annotations: { readOnlyHint: true, openWorldHint: false },
   },
   () => reply(() => session.guiTree()),
@@ -254,7 +253,7 @@ const control = http.createServer(async (request, response) => {
   if (url.pathname === "/initial-observation") {
     await initialized;
     await session.prepared;
-    return send(200, await session.initialObservation());
+    return send(200, await session.initialObservation(url.searchParams.get("fresh") === "1"));
   }
   // /phone 命令用：和四个手机管理工具做同样的事
   const device: Record<string, () => ToolOutput | Promise<ToolOutput>> = {

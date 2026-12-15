@@ -67,7 +67,7 @@ Phone-use runs on screenshot observation, action execution, and tool calls, so t
 
 ### Coordinate behaviour
 
-Every model below was exercised on 2026-12-14 with one fixed screenshot, five targets distributed across the screen, and a prompt that did not mention coordinates. Each cell is what happened at `temperature=0`, hits counted against hand-labelled target boxes. This release still sends `0..1000` to all of them — the column exists because it is what the next release's per-model coordinate spaces will be built on, and because it tells you which models to pair with which setting.
+Every model below was exercised on 2026-12-14 with one fixed screenshot, five targets distributed across the screen, and a prompt that did not mention coordinates. Each cell is what happened at `temperature=0`, hits counted against hand-labelled target boxes. This release assigns the coordinate space by model family: Claude, GPT / o-series, GLM and DeepSeek use screenshot pixels (`image_px`); Qwen, Kimi, Gemini / Gemma / PaLM and unrecognised models use `norm1000`. The table tells you which convention each model prefers on its own — useful when choosing a model or overriding the assignment in `phone.config.json` (`coordinate_space`, per model id or `*`).
 
 | Model | Coordinate convention when not told | Follows an explicit unit? |
 |---|---|---|

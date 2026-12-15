@@ -24,33 +24,33 @@ export interface SpaceResolution {
   space: Space;
   source: SpaceSource;
   vendor: string | null;
-  /** 是否由内置厂家表或配置明确标定；false 表示“未标定”兜底。 */
+  /** 是否由内置模型家族表或配置明确标定；false 表示“未标定”兜底。 */
   calibrated: boolean;
 }
 
-interface VendorRule {
+interface FamilyRule {
   vendor: string;
   space: Space;
   test: (token: string) => boolean;
 }
 
-const VENDOR_RULES: readonly VendorRule[] = [
-  { vendor: "anthropic", space: "image_px", test: (token) => token === "anthropic" || token.startsWith("claude") },
-  { vendor: "openai", space: "image_px", test: (token) => token === "openai" || token === "chatgpt" || token.startsWith("gpt") || /^o[134]$/.test(token) },
-  { vendor: "zhipu", space: "image_px", test: (token) => token === "zhipu" || token.startsWith("glm") },
+const FAMILY_RULES: readonly FamilyRule[] = [
+  { vendor: "anthropic", space: "image_px", test: (token) => token.startsWith("claude") },
+  { vendor: "openai", space: "image_px", test: (token) => token.startsWith("chatgpt") || token.startsWith("gpt") || /^o\d+$/.test(token) },
+  { vendor: "zhipu", space: "image_px", test: (token) => token.startsWith("glm") },
   { vendor: "deepseek", space: "image_px", test: (token) => token.startsWith("deepseek") },
   { vendor: "qwen", space: "norm1000", test: (token) => token.startsWith("qwen") },
-  { vendor: "kimi", space: "norm1000", test: (token) => token.startsWith("kimi") || token.startsWith("moonshot") },
-  { vendor: "google", space: "norm1000", test: (token) => token === "google" || token === "palm" || token.startsWith("gemini") || token.startsWith("gemma") },
+  { vendor: "kimi", space: "norm1000", test: (token) => token.startsWith("kimi") },
+  { vendor: "google", space: "norm1000", test: (token) => token.startsWith("palm") || token.startsWith("gemini") || token.startsWith("gemma") },
 ];
 
-/** 按分隔符切 token，取最靠右的厂家名；平台前缀里的其他厂家名不会盖过模型名里的厂家。 */
+/** 按分隔符切 token，取最靠右的模型家族名；公司名或平台前缀不参与判定。 */
 function classifyModel(modelId: string): { vendor: string; space: Space } | null {
   const tokens = modelId.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
   let hit: { vendor: string; space: Space; index: number; token: string } | null = null;
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i]!;
-    const rule = VENDOR_RULES.find((candidate) => candidate.test(token));
+    const rule = FAMILY_RULES.find((candidate) => candidate.test(token));
     if (rule) hit = { vendor: rule.vendor, space: rule.space, index: i, token };
   }
   if (!hit) return null;
@@ -87,7 +87,7 @@ export function parseSpaceOverrides(value: unknown): Record<string, Space> {
 }
 
 /**
- * 解析模型坐标空间。优先级：模型 id 精确覆盖 > `*` 覆盖 > 内置厂家表 > norm1000 兜底。
+ * 解析模型坐标空间。优先级：模型 id 精确覆盖 > `*` 覆盖 > 内置模型家族表 > norm1000 兜底。
  */
 export function resolveSpace(modelId: string | null | undefined, overrides: Readonly<Record<string, Space>> = {}): SpaceResolution {
   const id = modelId ?? "";

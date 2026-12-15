@@ -7,7 +7,7 @@ import { findDevice, syncRegistry, unavailable } from "./devices.js";
 import { readJson, readJsonIfExists, writeFileEnsured, writeJsonAtomic } from "./json.js";
 import { acquire, holderOf, release } from "./lock.js";
 import { ADB_KEYBOARD, AdbUnavailable, KEYS, Phone } from "./phone.js";
-import { changeRatio, decodePng, downscale, encodePng } from "./png.js";
+import { changeRatio, decodePng, downscale } from "./png.js";
 import { ProcessTimeout, sleep } from "./process.js";
 import { settings } from "./config.js";
 import { validateShape } from "./records.js";
@@ -48,7 +48,6 @@ export class Session {
     errors = [];
     /** 下一次输入需要首帧时，这里是原因；不需要时是 null。 */
     pendingFrame = null;
-    divisor = 0;
     observation = null;
     lastRaster = null;
     lastExpectation = null;
@@ -227,7 +226,6 @@ export class Session {
     attach(device, reason) {
         this.phone = new Phone(device.serial);
         this.label = device.label;
-        this.divisor = 0;
         this.observation = null;
         this.lastRaster = null;
         this.lastExpectation = null;
@@ -260,12 +258,12 @@ export class Session {
      * extension 在每次 agent 运行开始前来问：手机准备得怎么样、要不要首帧（§7.4）。
      * 要不要首帧由这里判断：已绑定手机，且这个进程还没交付过首帧、刚重新绑定，或者正从 handoff 恢复。
      */
-    initialObservation() {
+    initialObservation(fresh = false) {
         return this.enqueue(async () => {
             let frame = null;
-            if (this.phone && this.pendingFrame) {
+            if (this.phone && (this.pendingFrame || fresh)) {
                 try {
-                    frame = await this.prepareInitialObservation(this.pendingFrame);
+                    frame = await this.prepareInitialObservation(this.pendingFrame ?? "refresh", fresh);
                     this.pendingFrame = null;
                 }
                 catch (error) {
@@ -285,10 +283,10 @@ export class Session {
         });
     }
     /** 新实例、恢复、handoff 之后共用的首帧入口：旧 observation 作废，按和 gui_observe 相同的流程产生一张新的。 */
-    async prepareInitialObservation(reason) {
+    async prepareInitialObservation(reason, fresh) {
         const current = this.observation;
-        const fresh = current?.valid && Date.now() - current.takenAt < 5000 ? current : await this.observe();
-        return { text: json({ ...fresh.meta, initial_observation: reason }), image: fresh.image };
+        const observation = !fresh && current?.valid && Date.now() - current.takenAt < 5000 ? current : await this.observe();
+        return { text: json({ ...observation.meta, initial_observation: reason }), image: observation.image };
     }
     // ---------------------------------------------------------------- 观察与动作
     async observe() {
@@ -302,13 +300,13 @@ export class Session {
         }
         const png = await phone.screencap();
         const full = decodePng(png);
-        if (!this.divisor)
-            this.divisor = Math.ceil(Math.max(full.width, full.height) / 2000);
-        const scaled = downscale(full, this.divisor);
         const id = `obs-${++this.counter}`;
         writeFileEnsured(this.file("screenshots", `${id}.png`), png);
-        const change = this.lastRaster ? changeRatio(this.lastRaster, scaled) : null;
-        this.lastRaster = scaled;
+        // screen_change 只是给模型的辅助指标，用内部缩略图比较；模型看到的截图由 extension 缩放。
+        const thumbDivisor = Math.max(1, Math.ceil(Math.max(full.width, full.height) / 512));
+        const thumb = downscale(full, thumbDivisor);
+        const change = this.lastRaster ? changeRatio(this.lastRaster, thumb) : null;
+        this.lastRaster = thumb;
         this.observation = {
             id,
             valid: true,
@@ -318,15 +316,17 @@ export class Session {
             meta: {
                 observation_id: id,
                 time: new Date().toISOString(),
-                width: scaled.width,
-                height: scaled.height,
-                coordinate_space: "norm1000",
+                width: full.width,
+                height: full.height,
+                device_width: full.width,
+                device_height: full.height,
+                coordinate_space: "device_px",
                 activity: state.activity,
                 task_depth: state.taskDepth,
                 screen_change: change,
                 ...(woke ? { woke_screen: true } : {}),
             },
-            image: encodePng(scaled).toString("base64"),
+            image: png.toString("base64"),
         };
         // 抓包断开后在等目标 app 重新运行：每看一次屏幕就排一次重接，排在这次操作后面，不让它等
         if (this.capture.waiting)
@@ -398,18 +398,24 @@ export class Session {
         return { type: action, ...params };
     }
     logAction(input, receipt) {
+        // pi extension 会用模型视图层写包含原始点/换算点的完整记录；这里只在独立使用时写设备层记录。
+        if (this.launch.modelView)
+            return;
         appendLine(this.file("actions.jsonl"), { expectation: input.expectation, ...receipt });
     }
     /** 校验动作的参数并换算坐标，返回执行它的函数。参数不对时抛 ToolError，这时还没有动过手机。 */
     plan(phone, observation, input) {
         const point = (name) => {
             const value = input[name];
-            if (!Array.isArray(value) || value.length !== 2 || value.some((n) => !Number.isInteger(n) || n < 0 || n > 1000)) {
-                throw new ToolError(`动作 ${input.action} 的参数 ${name} 不对：收到的是 ${JSON.stringify(value)}。本帧截图 ${observation.meta.width}×${observation.meta.height}（设备 ${observation.width}×${observation.height}），坐标需为 [x, y]，两个数都是 0..1000 的整数，[0,0] 左上、[1000,1000] 右下。没有执行任何动作，observation 仍然有效。`);
+            const valid = Array.isArray(value) &&
+                value.length === 2 &&
+                value.every((n) => typeof n === "number" && Number.isInteger(n)) &&
+                value.every((n, index) => n >= 0 && n < (index === 0 ? observation.width : observation.height));
+            if (!valid) {
+                throw new ToolError(`动作 ${input.action} 的参数 ${name} 不对：收到的是 ${JSON.stringify(value)}。设备尺寸 ${observation.width}×${observation.height}，坐标需为 [x, y]，两个数都是设备像素整数，0 ≤ x < ${observation.width}、0 ≤ y < ${observation.height}，[0,0] 左上。没有执行任何动作，observation 仍然有效。`);
             }
-            // 0..1000 → 缩放图 → × 除数 → 设备像素
-            const px = (n, size) => Math.min(size - 1, Math.round((n / 1000) * Math.floor(size / this.divisor)) * this.divisor);
-            return [px(value[0], observation.width), px(value[1], observation.height)];
+            // 设备层只接受设备像素；模型坐标空间 → 设备像素的换算由 extension 做。
+            return [value[0], value[1]];
         };
         const need = (name, value) => {
             if (value === undefined)
@@ -468,8 +474,8 @@ export class Session {
                 throw new ToolError("绑定之后还没有观察过屏幕，先调用 mcp__phone__gui_observe。");
             const state = await phone.screenState();
             const xml = await phone.dumpUi();
-            const header = `observation ${observation.id}（本帧截图 ${observation.meta.width}×${observation.meta.height}），activity ${state.activity}，bounds 是 [左,上][右,下]，坐标 0..1000，和 mcp__phone__gui_action 的坐标一致`;
-            const tree = compressUiTree(xml, observation.width, observation.height, header);
+            const header = `observation ${observation.id}（设备 ${observation.width}×${observation.height}），activity ${state.activity}，bounds 是 [左,上][右,下]，坐标空间 device_px，坐标是设备像素整数`;
+            const tree = compressUiTree(xml, header);
             writeFileEnsured(this.file("ui", `${observation.id}.xml`), tree.text);
             return {
                 text: json({

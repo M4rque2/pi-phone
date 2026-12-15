@@ -1,10 +1,30 @@
 # Changelog
 
-## [Unreleased]
+## [0.2.0] - 2026-12-15
 
 ### Added
 
 - **`/phone-init` 按工作区语言选择引导语言**（`extensions/phone.ts`）：根据工作区里已有的说明文字判断中文还是英文，空目录或判断不了时按系统语言选择；`PI_PHONE_LANG=zh|en` 可以显式覆盖。英文引导用英文向用户提问。
+- **按模型家族划分坐标空间**（`src/coordinate.ts`、`extensions/phone.ts`）：Claude、GPT / o 系列、GLM、DeepSeek 用 `image_px`（当前截图的整数像素）；Qwen、Kimi、Gemini / Gemma 和未识别模型用 `norm1000`（0..1000）。Qwen2 / Qwen2.5 用 `image_px`，Qwen3 起用 `norm1000`。OpenAI 和 Anthropic 全系用像素，Kimi 和 Google 全系用千分；模型 id 按 token 匹配模型家族名，公司名或平台前缀不参与判定。
+- **模型视图层**（`extensions/phone.ts`）：MCP 只做设备层（设备像素、原始分辨率截图）；extension 用 pi 的 `tool_call` / `tool_result` 钩子维护 `observation_id -> view`，按当前模型的 `inputLimits.images.resize` 缩放截图（缺失时用 pi 默认的 2000×2000、4.5 MiB base64、jpegQuality 80，只缩不放，frame 宽高以缩放器实际返回值为准），在动作到达 MCP 前换算并校验坐标，并改写 observation 元数据（`width/height` 为 frame、`device_width/device_height`、`coordinate_space`、`coordinate_space_source`、`model`）。未知 observation、非整数和越界坐标会被拦截，不会透传给 MCP。
+- **模型切换与无首帧场景**：`model_select` 和模型/空间变化会清空视图缓存并强制重新截图（绕过现有 5 秒复用）；没有首帧时系统提示仍按当前模型的空间生成。
+- **`gui_tree` 坐标空间**：MCP 输出设备像素 bounds，extension 在模型读取前换算成当前 observation 的空间；`image_px` 明确左闭右开、右下边缘可等于宽高但点击点必须小于宽高。
+- **`actions.jsonl` 完整记录**（`docs/data.md`）：`gui_action` 行新增 `source`（动作依据的 observation、frame/设备尺寸、空间、模型）和 `mapped`（换算后的设备像素）；`action` 保留模型原始参数。pi 模式下这一行由 extension 写，独立使用 MCP 时仍写设备像素版本。
+- **配置覆盖**：`phone.config.json` 支持 `coordinate_space`，键是模型 id（或 `*`），值 `image_px` / `norm1000`；优先级为精确匹配 > `*` > 内置模型家族表 > `norm1000`。非法值报错。
+- **测试**：新增 `npm test`（`node:test`），覆盖模型家族匹配、Qwen 版本例外、配置覆盖、坐标校验、两条映射、`gui_tree` 反向 bounds 和模型限制缺省值。
+
+### Changed
+
+- **MCP 工具契约**：`mcp__phone__gui_action` 只接受设备像素；`gui_observe` / `gui_action` 返回原始分辨率 PNG 和设备尺寸；`gui_tree` 输出设备像素。工具描述和 server instructions 只说“坐标空间见当前 observation 的 `coordinate_space`”；instructions 并注明 `width`/`height` 是该 observation 附带截图的像素尺寸。不再写死 0..1000。
+- **`norm1000` 落点**：直接映射到设备尺寸（`round(x / 1000 * D)`），不再经过截图缩放像素；与 0.1.2 的落点允许有 1 个设备像素级别的差异。
+- **`screen_change`**：MCP 用内部缩略图计算，仍只是近似值；不再依赖给模型看的截图缩放。
+- 模型的图片如果被宿主再次缩放，尺寸会与 observation 声明的 frame 不一致；extension 通过 `message_end` 和 `before_provider_request` 检查并阻止按错误尺寸的坐标空间继续动作。
+
+### Notes
+
+- 独立使用 MCP（没有 pi extension）时，observation 的 `coordinate_space` 是 `device_px`，调用方需要自己按设备像素传坐标。
+- 阶段 1 的旧 `actions.jsonl` 记录仍按 `coordinate_space: "norm1000"` 解释 `action` 中的原始点；它们没有 `source`、`device_width` / `device_height` 和 `mapped`，无法仅从记录还原精确设备落点。
+- 模型家族表默认值已生效。如果某个模型还没有完成配对实验，可以在 `phone.config.json` 里用 `{"coordinate_space": {"<模型 id>": "norm1000"}}` 或 `{"*": "norm1000"}` 暂时保持旧空间。
 
 ## [0.1.2] - 2026-12-14
 

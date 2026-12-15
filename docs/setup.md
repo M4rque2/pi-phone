@@ -153,6 +153,9 @@ adb -s <serial> shell chmod 755 /data/local/tmp/frida-server
 | `frida` | `<pi-phone-home>/node_modules/frida` | 宿主机上 `frida` 模块的目录 |
 | `frida_server` | `/data/local/tmp/frida-server` | 手机上 frida server 的位置 |
 | `capture_unload_ms` | `5000` | 停止抓包时，卸载 hook 和断开连接各自最多等多久（毫秒）；到时直接断开，这一段记为缺口 |
+| `coordinate_space` | 空 | 按模型 id 覆盖坐标空间：`{"<模型 id>": "image_px" \| "norm1000"}`，`"*"` 是未精确匹配模型的兜底；优先级为精确匹配 > `*` > 内置模型家族表 > `norm1000`。非法值会报错，不会静默回退 |
+
+`coordinate_space` 只影响 pi extension 的模型视图层；MCP 直接使用时坐标始终是设备像素（observation 的 `coordinate_space` 为 `device_px`）。
 
 ### 设备注册表 `devices.json`
 

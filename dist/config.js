@@ -40,6 +40,7 @@ export function readLaunch() {
         workspace,
         instanceDir: given ? path.resolve(given) : path.join(workspace, "dev", `${stamp()}-${shortId()}`),
         standalone: !given,
+        modelView: e.PI_PHONE_MODEL_VIEW === "true",
         sessionId: e.PI_PHONE_SESSION_ID || null,
         sessionFile: e.PI_PHONE_SESSION_FILE || null,
         task: e.PI_PHONE_TASK || null,

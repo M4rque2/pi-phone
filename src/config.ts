@@ -55,6 +55,8 @@ export interface Launch {
   instanceDir: string;
   /** 实例目录是不是程序自己建的（独立于 pi 使用）。 */
   standalone: boolean;
+  /** 由 pi extension 提供模型视图层：MCP 只收发设备像素，动作日志由 extension 写。 */
+  modelView: boolean;
   sessionId: string | null;
   sessionFile: string | null;
   task: string | null;
@@ -74,6 +76,7 @@ export function readLaunch(): Launch {
     workspace,
     instanceDir: given ? path.resolve(given) : path.join(workspace, "dev", `${stamp()}-${shortId()}`),
     standalone: !given,
+    modelView: e.PI_PHONE_MODEL_VIEW === "true",
     sessionId: e.PI_PHONE_SESSION_ID || null,
     sessionFile: e.PI_PHONE_SESSION_FILE || null,
     task: e.PI_PHONE_TASK || null,
