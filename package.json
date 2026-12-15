@@ -51,7 +51,8 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.ext.json",
+    "typecheck": "npm run build && tsc -p tsconfig.ext.json",
+    "test": "node --test test/*.test.mjs",
     "smoke": "node scripts/mcp-smoke.mjs",
     "prepublishOnly": "npm run build"
   },

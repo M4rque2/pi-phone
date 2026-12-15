@@ -96,7 +96,7 @@ Only coordinate behaviour was measured here. Native tool calling, long runs and 
 
 A workspace is an ordinary directory with a `phone.workspace.json` file at its root. Detection checks only the current working directory — it does not walk up parent directories, and subdirectories do not count.
 
-To initialize a new workspace, start `pi` in an empty directory and run `/phone-init`. It scaffolds the workspace layout and starts a guided onboarding flow using the `task-development` skill: selecting a phone, confirming app state, checking optional capture prerequisites, configuring device policy, and authoring your first task.
+To initialize a new workspace, start `pi` in an empty directory and run `/phone-init`. It scaffolds the workspace layout and starts a guided onboarding flow using the `task-development` skill: selecting a phone, confirming app state, checking optional capture prerequisites, configuring device policy, and authoring your first task. The onboarding guide is written in the language of the workspace (detected from existing prose files such as README, AGENTS.md, docs and task prompts), falling back to your system locale; set `PI_PHONE_LANG=zh` or `PI_PHONE_LANG=en` to override.
 
 ```text
 <workspace>/

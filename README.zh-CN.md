@@ -96,7 +96,7 @@ node <package 目录>/scripts/doctor.mjs
 
 一个工作区是一个根目录下有 `phone.workspace.json` 的普通目录。只认当前目录这一层，不向上级目录找，子目录也不算。
 
-新建工作区：在一个空目录里启动 `pi`，输入 `/phone-init`。它创建工作区的架子，然后由会话里的 agent 按 `task-development` 这个 skill 一项项引导：选手机、确认目标 app 状态、检查可选抓包条件、定手机策略、写第一个任务。
+新建工作区：在一个空目录里启动 `pi`，输入 `/phone-init`。它创建工作区的架子，然后由会话里的 agent 按 `task-development` 这个 skill 一项项引导：选手机、确认目标 app 状态、检查可选抓包条件、定手机策略、写第一个任务。引导语言按工作区里已有的文字（README、AGENTS.md、docs、已有任务等）判断是中文还是英文，空目录则按系统语言选择；可以用 `PI_PHONE_LANG=zh` 或 `PI_PHONE_LANG=en` 显式指定。
 
 ```text
 <工作区>/

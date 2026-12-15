@@ -34,6 +34,144 @@ const TOOL_PREFIX = "mcp__phone__";
 const SCREENSHOT_TOOLS = new Set([`${TOOL_PREFIX}gui_observe`, `${TOOL_PREFIX}gui_action`]);
 const INITIAL_OBSERVATION = "phone_initial_observation";
 
+// ------------------------------------------------------------------ 引导语言
+
+type GuideLanguage = "zh" | "en";
+
+const CJK_CHAR = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/g;
+const LATIN_CHAR = /[A-Za-z]/g;
+const PROSE_EXTENSIONS = new Set([".md", ".markdown", ".txt", ".rst"]);
+const PROSE_SKIP_DIRECTORIES = new Set(["node_modules", "dist", "build", "coverage", "runs", "assets", "vendor", "target", "out"]);
+const PROSE_MAX_FILES = 60;
+const PROSE_MAX_BYTES = 64 * 1024;
+
+function languageTag(value: string | undefined): GuideLanguage | null {
+  const tag = value?.trim().toLowerCase();
+  if (!tag) return null;
+  const primary = tag.split(/[._@-]/)[0];
+  return primary === "zh" ? "zh" : primary === "en" ? "en" : null;
+}
+
+/** 显式覆盖：PI_PHONE_LANG=zh|en（也接受 zh-CN、en_US 这样的写法）。 */
+function overrideLanguage(): GuideLanguage | null {
+  return languageTag(process.env.PI_PHONE_LANG);
+}
+
+/** 环境 / 系统语言：LC_ALL > LC_MESSAGES > LANG > LANGUAGE > Intl 的默认 locale。 */
+function systemLanguage(): GuideLanguage {
+  for (const key of ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"]) {
+    const raw = process.env[key];
+    if (!raw) continue;
+    for (const part of raw.split(":")) {
+      const language = languageTag(part);
+      if (language) return language;
+    }
+  }
+  try {
+    const language = languageTag(Intl.DateTimeFormat().resolvedOptions().locale);
+    if (language) return language;
+  } catch {
+    // 取不到就按英文处理
+  }
+  return "en";
+}
+
+function readTextSample(file: string, maxBytes: number): string | null {
+  try {
+    const stat = fs.statSync(file);
+    if (!stat.isFile() || stat.size === 0) return null;
+    const size = Math.min(stat.size, maxBytes);
+    const buffer = Buffer.alloc(size);
+    const fd = fs.openSync(file, "r");
+    try {
+      const bytes = fs.readSync(fd, buffer, 0, size, 0);
+      return buffer.subarray(0, bytes).toString("utf8");
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+}
+
+/** 工作区里可能反映作者语言的说明文字，按相关程度排序（根目录说明 > pi-phone 文件 > docs > 其它）。 */
+function proseFiles(workspace: string): string[] {
+  const files: string[] = [];
+  const walk = (dir: string, depth: number) => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name.startsWith(".") || PROSE_SKIP_DIRECTORIES.has(entry.name)) continue;
+        if (depth < 3) walk(full, depth + 1);
+      } else if (entry.isFile() && PROSE_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) {
+        files.push(full);
+      }
+    }
+  };
+  walk(workspace, 0);
+  const rank = (file: string): number => {
+    const rel = posix(path.relative(workspace, file));
+    const base = path.basename(rel).toLowerCase();
+    if (rel === base && /^(readme|agents|claude)([.\-]|$)/i.test(base)) return 0;
+    if (/^tasks\/[^/]+\/task\.md$/.test(rel) || /^apps\/[^/]+\/cleaning\.md$/.test(rel)) return 1;
+    if (rel.startsWith("docs/")) return 2;
+    if (/^(readme|agents|claude)([.\-]|$)/i.test(base)) return 3;
+    return 4;
+  };
+  return files
+    .sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))
+    .slice(0, PROSE_MAX_FILES);
+}
+
+/** 工作区里已有文字的语言；文字太少判断不了时返回 null。 */
+function workspaceLanguage(workspace: string): GuideLanguage | null {
+  let cjk = 0;
+  let latin = 0;
+  for (const file of proseFiles(workspace)) {
+    const text = readTextSample(file, PROSE_MAX_BYTES);
+    if (!text) continue;
+    cjk += text.match(CJK_CHAR)?.length ?? 0;
+    latin += text.match(LATIN_CHAR)?.length ?? 0;
+    if (cjk + latin >= 600) break;
+  }
+  if (cjk + latin < 20) return null;
+  return cjk / (cjk + latin) >= 0.15 ? "zh" : "en";
+}
+
+function guideLanguage(workspace: string): GuideLanguage {
+  return overrideLanguage() ?? workspaceLanguage(workspace) ?? systemLanguage();
+}
+
+function initGuide(language: GuideLanguage, config: string): string {
+  if (language === "en") {
+    return `This directory is a pi-phone workspace. Current contents of ${WORKSPACE_FILE}: ${config}
+Please read the task-development skill first, then follow the checklist in its opening section (一、开头：定基础选项) to walk me through the basic options one by one. For each step, show me the current value first and let me confirm or change it; do not silently decide for me. If I say to skip an item, leave it empty. For items that already have values, walk through them with the existing values and fill in the missing ones. Use English with me throughout.
+
+1. Choose a phone: use ${TOOL_PREFIX}device_list to list the phone pool, let me pick one, and bind it with ${TOOL_PREFIX}device_bind.
+2. Account state: ask me to confirm that the target app is already signed in. I fill in the phone number and account information in the device registry myself: only tell me the path of the registry file; do not read that file, do not ask me for the phone number, and do not fill it in for me.
+3. Capture state: check whether this phone is rooted, whether the frida module is installed on the host, whether frida server is installed on the phone, and whether the two versions match. If they do not match or something is missing, explain what is missing and ask me whether to install it now or skip capture for now. Record the result in the device registry as described in the skill.
+4. Target app: list the third-party apps installed on the phone, let me choose one, write apps/<alias>/capture.json, and write the alias into ${WORKSPACE_FILE} under app.
+5. Phone policy: whether this workspace requires a phone that supports capture, and whether to always use this phone or allow any phone. Write the result into capture and device in ${WORKSPACE_FILE}.
+6. Basic task elements: ask me item by item what to collect, the traversal path (optional), the end condition (required), whether screen extraction is needed (if so, which record types, what each contains, and whether to enable the visited list), and restrictions. Write tasks/<task>/task.md, and if doing screen extraction, also write records.template.json.`;
+  }
+  return `这个目录是 pi-phone 工作区。${WORKSPACE_FILE} 现在的内容：${config}
+请先读 task-development 这个 skill，再按它"开头"一节的清单一项项引导我把基础选项定下来。每一步先把当前的值摆出来让我确认或修改，不要替我默默决定；我说跳过的项保持为空。已经有值的项带着现有的值走一遍，补上缺的。全程用中文和我交流。
+
+1. 选一台手机：用 ${TOOL_PREFIX}device_list 列出手机池，我选一台，用 ${TOOL_PREFIX}device_bind 绑定它。
+2. 账号状态：请我确认目标 app 已经登录。手机号和账号信息由我自己填进设备注册表：你只告诉我注册表文件的路径，不要读这个文件，不要问我手机号，也不要代填。
+3. 抓包状态：探查这台手机是否 root、宿主机上有没有装 frida 模块、手机上有没有 frida server、两边版本是否一致。不一致或没装时说明差在哪，问我现在装还是先不抓包。结果按 skill 里的办法登记进设备注册表。
+4. 目标 app：列出手机上装的 app，我选一个，写 apps/<别名>/capture.json，把别名写进 ${WORKSPACE_FILE} 的 app。
+5. 手机策略：这个工作区要不要求能抓包的手机；以后固定用这一台，还是任意一台都行。写进 ${WORKSPACE_FILE} 的 capture、device。
+6. 任务的基本要素：逐项问我要收集什么、遍历路径（可选）、结束条件（必须有）、要不要屏幕提取（要的话有哪几种记录、各有哪些内容、开不开已采清单）、限制。写成 tasks/<任务>/task.md，做屏幕提取时再写 records.template.json。`;
+}
+
 /** 截图窗口（§7.3）：攒到 WINDOW_MAX 张，一次裁到剩 WINDOW_KEEP 张。 */
 const WINDOW_MAX = 6;
 const WINDOW_KEEP = 3;
@@ -657,15 +795,7 @@ export default function (pi: ExtensionAPI) {
         activate(ctx, "none", undefined);
       }
       if (ctx.mode !== "tui") return;
-      const guide = `这个目录是 pi-phone 工作区。${WORKSPACE_FILE} 现在的内容：${fs.readFileSync(file, "utf8").trim()}
-请先读 task-development 这个 skill，再按它"开头"一节的清单一项项引导我把基础选项定下来。每一步先把当前的值摆出来让我确认或修改，不要替我默默决定；我说跳过的项保持为空。已经有值的项带着现有的值走一遍，补上缺的。
-
-1. 选一台手机：用 ${TOOL_PREFIX}device_list 列出手机池，我选一台，用 ${TOOL_PREFIX}device_bind 绑定它。
-2. 账号状态：请我确认目标 app 已经登录。手机号和账号信息由我自己填进设备注册表：你只告诉我注册表文件的路径，不要读这个文件，不要问我手机号，也不要代填。
-3. 抓包状态：探查这台手机是否 root、宿主机上有没有装 frida 模块、手机上有没有 frida server、两边版本是否一致。不一致或没装时说明差在哪，问我现在装还是先不抓包。结果按 skill 里的办法登记进设备注册表。
-4. 目标 app：列出手机上装的 app，我选一个，写 apps/<别名>/capture.json，把别名写进 ${WORKSPACE_FILE} 的 app。
-5. 手机策略：这个工作区要不要求能抓包的手机；以后固定用这一台，还是任意一台都行。写进 ${WORKSPACE_FILE} 的 capture、device。
-6. 任务的基本要素：逐项问我要收集什么、遍历路径（可选）、结束条件（必须有）、要不要屏幕提取（要的话有哪几种记录、各有哪些内容、开不开已采清单）、限制。写成 tasks/<任务>/task.md，做屏幕提取时再写 records.template.json。`;
+      const guide = initGuide(guideLanguage(workspace), fs.readFileSync(file, "utf8").trim());
       if (ctx.isIdle()) pi.sendUserMessage(guide);
       else pi.sendUserMessage(guide, { deliverAs: "followUp" });
     },
