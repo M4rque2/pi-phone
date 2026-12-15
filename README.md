@@ -55,15 +55,19 @@ Phone-use runs on screenshot observation, action execution, and tool calls, so t
 - **Image input**: `mcp__phone__gui_observe`, `mcp__phone__gui_action`, and the initial frame all deliver screenshots. A model without vision cannot inspect the current screen and can only guess.
 - **Native tool calling**: Actions, record submission, and human handoffs are all tool calls. Models that only emit plain text or prompt-parsed JSON are not compatible.
 
-### Verified for full phone-use loops
+### Recommended models
 
-| Capability | Requirement | Kimi K2.8 Preview | DeepSeek-V4.1-Flash | Other models |
-|---|---|---|---|---|
-| Image input (inspect screenshots & judge UI state) | Required | ✅ Verified | ✅ Verified | Self-test |
-| Native tool calling | Required | ✅ Verified | ✅ Verified | Self-test |
-| Task prompts & structured record templates | Required | ✅ Verified | ✅ Verified | Self-test |
-| Long multi-step runs (dozens to hundreds of steps) | Recommended | ✅ Verified | ✅ Verified | Self-test |
-| **Verdict** | | **Verified, recommended default** | **Verified, recommended default** | Unverified |
+| Model | Coordinate space | Status |
+|---|---|---|
+| Claude Haiku 5.5 | `image_px` | ✅ Verified, recommended |
+| GPT-6 Luna | `image_px` | ✅ Verified, recommended |
+| Qwen3.8-Flash | `norm1000` | ✅ Verified, recommended |
+| DeepSeek-V4.1-Flash | `image_px` | ✅ Verified, recommended |
+| GLM-5.4 | `image_px` | Recommended |
+
+Claude Haiku 5.5, GPT-6 Luna, Qwen3.8-Flash and DeepSeek-V4.1-Flash completed a full phone-use loop end to end on 2026-12-15 (search, "Latest" sorting, opening notes, loading comments, stopping at the time boundary, and returning to the home screen). GLM-5.4 is recommended as well; its coordinate behaviour is verified in the table below.
+
+**Model tier:** flash-tier models are what we recommend for phone-use. Models below that tier can still run the task, but are not recommended; models above flash-tier work but are unnecessary for this workload — they cost too much.
 
 ### Coordinate behaviour
 
@@ -84,9 +88,9 @@ Every model below was exercised on 2026-12-14 with one fixed screenshot, five ta
 | Gemini 4 Neon | 0..1000 | Both, reliably |
 | Gemini 4 Carbon | 0..1000 | Partly mixes axes under a pixel hint |
 
-Only coordinate behaviour was measured here. Native tool calling, long runs and record templates were **not** re-verified for these models — treat that column as `Self-test`.
+Only coordinate behaviour was measured here. Native tool calling, long runs and record templates were **not** re-verified for these models — if you pick a model outside the recommended list above, self-test it on a small task first.
 
-- **Kimi K2.8 Preview and DeepSeek-V4.1-Flash are tested and recommended defaults**: select one via `/model` in TUI, or pass `--model <provider>/<model>` in unattended runs.
+- **Recommended defaults: the five models in the table above.** Select one via `/model` in TUI, or pass `--model <provider>/<model>` in unattended runs.
 - Other models are not blocked, but you should verify compatibility yourself: check image support via `pi --list-models`, then run a small test task and check whether the model emits one `mcp__phone__gui_action` at a time, verifies outcomes against the returned screenshot, and adheres to the record schema.
 - Models are managed entirely by `pi`. `pi-phone` does not register providers, store credentials, set a default model, or switch your model on startup.
 
