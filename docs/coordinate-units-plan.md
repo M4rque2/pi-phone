@@ -2,7 +2,7 @@
 
 2026-12-14 · 给实现 agent 读的执行文档。结论依据见 [coordinate-scaling-research.md](coordinate-scaling-research.md)、实测明细见 [coordinate-probe-results.md](coordinate-probe-results.md)。测量脚本 `probe/coord-probe.mjs` 是本地内部工具，不进仓库（`.gitignore` 忽略 `/probe/`）。
 
-两阶段推进。**阶段 1 不动任何模型的默认单位**，只补齐“模型不必猜分辨率”和“明确要求 0..1000”。阶段 2 引入按模型划分的像素／千分两种坐标空间。
+两阶段推进。**阶段 1 不动任何模型的默认单位**，只补齐“模型不必猜分辨率”和“明确要求 0..1000”。阶段 2 引入按模型划分的像素／千分两种坐标空间：MCP 只做设备层（设备像素），pi extension 做模型视图层。
 
 ---
 
@@ -12,7 +12,7 @@
 
 1. **缩放是在 `src/session.ts` 里定的。** `observe()` 首次取图时计算并缓存 `d = ceil(max(W,H) / 2000)`，重置后重算。[src/png.ts](../src/png.ts) 对 `d×d` 块求平均，宽高向下取整，非整除时丢掉右侧和底部不足一块的余量。结果是 1080×1920 直传、1080×2400 变 540×1200、1440×3200 变 720×1600。长边从 2000 跳到 2001 会触发分辨率突降，这是独立问题，本计划不处理。
 2. **尺寸信息已经在 observation 里了。** 首帧、主动观察、成功动作后的新图都通过 observation 元数据提供 S 的宽高，`src/mcp.ts` 把文本与 PNG 一起返回。阶段 1 不需要新接口，只要把已有的字段用起来。
-3. **Pi 侧可能还有一次缩放，未证实。** 本机安装的 `@earendil-works/pi-coding-agent` 含 `normalizeToolResultImages`、`processImage` 和自动调整图片大小的路径。**这说明存在二次处理能力，但没有证明某次请求实际变小了。** 阶段 2 之前建议在发请求前解码最终图片头，逐帧比较 S 与 I，只查 MCP 日志排除不了后续变化。
+3. **Pi 侧还有一次缩放，已经确认。** pi 在扩展的 `tool_result` 钩子之后，按当前模型的 `inputLimits.images.resize` 调用 `normalizeToolResultImages`，对超大图片再缩一次并追加尺寸提示。阶段 2 由 extension 按同一组模型限制自己完成缩放，保证 pi 不会再动；同时在 `before_provider_request` 解码最终请求里的图片头，逐帧核对 frame 尺寸与实际发出的图片。
 4. **四处代码都绑死了千分。** `extensions/phone.ts` 的指令、`src/mcp.ts` 的工具描述、`src/session.ts` 的校验与错误恢复、`src/tree.ts` 的 UI bounds。当前每轴按 `min(D-1, round(n/1000 × floor(D/d)) × d)` 计算；树按设备宽高直接归一化，两路存在少量取整差。**只改其中一处会造成协议冲突**，这也是阶段 1 必须把提示、校验、树三处一起改的原因。
 5. **历史笔记**：`D:\crawler-agent\research_notes` 下的 `coordinate_scaling_history_resolved_note.md` 解释旧默认值的来源，`vllm_gui_owl_coordinate_drift_unresolved.md` 记载 GUI-Owl 在不同图像预算下漂移（含 `[1042,668]` 越界样例，根因未证实），`vllm_qwen_guiowl_image_preprocessing_note.md` 建议 vLLM 用自身 processor。最后这条适用于已知推理栈，替代不了托管 API 的动作协议。
 
@@ -110,24 +110,64 @@
 
 ---
 
-## 阶段 2：按模型划分坐标空间（scale / non-scale）
+## 阶段 2：按模型划分坐标空间（模型视图层）
 
-像素模式就是“缩放因子 = 1”的归一化：把一个像素当作最小单位，比千分多约两档精度。两种空间共用同一映射骨架，只是单位不同。
+MCP 只做设备层：坐标一律是设备像素，返回原始分辨率截图，不认识模型、坐标空间和缩放。pi extension 做模型视图层：按模型选空间、按模型限制缩放截图、生成提示和 observation 元数据、把模型坐标换算成设备像素、转换界面层级、记录原始点和换算点。
 
-### 2.1 坐标空间解析
+这样 MCP 的工具描述只用“坐标空间见当前 observation 的 `coordinate_space`”这类中性说法，不需要把模型 id 传进 MCP；模型切换也只影响 extension。
 
-新增 `src/coordinate.ts`：
+### 2.1 分层与接口契约
+
+**设备层（`src/session.ts`、`src/mcp.ts`、`src/tree.ts`）**
+
+- `gui_action` 只接受设备像素，按设备宽高校验整数和范围（`0 ≤ x < deviceWidth`、`0 ≤ y < deviceHeight`）。
+- `gui_observe` / `gui_action` 返回原始分辨率的 PNG，以及 `observation_id`、`device_width` / `device_height`、`activity`、`task_depth`、`screen_change`。缩放由 extension 做，MCP 不再缩放给模型看的图，也不缓存缩放系数（删除 `Session.divisor`）。
+- MCP 自己的 observation 元数据写 `coordinate_space: "device_px"`；这是 MCP 知道的唯一空间。
+- `gui_tree` 输出设备像素 bounds，文件头写明 `device_px` 和边界含义。
+- MCP 工具描述（`src/mcp.ts` 的 instructions、`point()`、`gui_tree` 的描述）不再出现 0..1000，也不写死任何模型单位，统一写“坐标空间见当前 observation 的 `coordinate_space`”。独立使用 MCP 时 observation 是 `device_px`；pi 里模型看到的是 extension 改写后的 observation。
+
+**模型视图层（`extensions/phone.ts` + 新增 `src/coordinate.ts`、`src/view.ts`）**
+
+- `src/coordinate.ts` 不依赖 pi/adb，可单测，编译到 `dist/` 供 extension 导入：
+  - `Space = "image_px" | "norm1000"`；
+  - 厂家表与 `resolveSpace(modelId, config)`；
+  - 模型坐标→设备像素、设备区间→模型空间 bounds 的正反映射。
+- 模型可见的每个 observation 对应一个视图：
 
 ```ts
-type Space = "image_px" | "norm1000";
-
-interface Observation {
-  width: number;   // 本帧 PNG 宽
-  height: number;  // 本帧 PNG 高
-  space: Space;
-  // ...
+interface ObservationView {
+  id: string;
+  model: string;        // 解析空间时使用的模型 id
+  space: "image_px" | "norm1000";
+  device: { width: number; height: number };  // 设备像素尺寸
+  frame: { width: number; height: number };   // 模型实际看到的那张图
 }
 ```
+
+  模型看到的 `width` / `height` 是 `frame` 尺寸；`device` 写进 `device_width` / `device_height`。不要复用内部 `device` 字段的名字做 frame 尺寸。
+- extension 维护 `observation_id -> ObservationView`。初始帧、`gui_observe`、`gui_action` 的新帧都要登记；模型切换或强制刷新时清掉旧视图。
+- 用 pi 的 `tool_call` 钩子拦截 `mcp__phone__gui_action`：按 `observation_id` 取视图，用该视图的空间、frame 和设备尺寸校验并换算 `coordinate`、`start`、`end`，原地写回设备像素。查不到视图、非整数、越界时用 `block` 拦住，绝不把未换算的参数放行给 MCP。
+- 用 `tool_result` 钩子拦截 `gui_observe` / `gui_action` 的结果：缩放图片、登记新视图，把文本元数据改写成模型视图（`width` / `height` 为 frame、`device_width` / `device_height`、`coordinate_space`、`model`），并把回执里的 `action` 坐标还原成模型原始值（或同时给 raw/mapped）。
+- `before_agent_start` 从 `ctx.model` 解析空间、生成提示；`/initial-observation` 拿到的首帧走同一套视图处理。`model_select` 发现模型或空间变化时清视图缓存，并强制 `/initial-observation` 重新截图（绕过现有 5 秒复用），旧 observation 由服务端作废。
+- 所有模型、空间、提示相关的逻辑都在 extension；MCP 不接收模型 id。
+
+### 2.2 截图缩放、视图与映射
+
+- 缩放上限直接取当前模型的 `ctx.model.inputLimits.images.resize`（`maxWidth`、`maxHeight`、`maxBytes`、`jpegQuality`）；没有这组字段时用 pi 的默认值：2000×2000、4,718,592 字节（4.5 MiB，base64 载荷字节数）、jpegQuality 80。没有额外的“长边 2000 / 面积 1–2 M”偏好，也不放大。
+- 等比缩小到满足宽度、高度上限；`maxBytes` 仍然超出时由缩放器继续缩小或降质量，最终以实际返回的宽高作为 `frame.width` / `frame.height`。默认上限下 1080×2400 变 900×2000，1080×1920 保持 1080×1920。
+- 用完整画面重采样，包含小数边缘，不再按整数 `d×d` 块平均后丢掉右侧和底部余量。每次 observation 按当前设备尺寸和当前模型限制重新计算 frame，不缓存。
+- 用 pi 的 `resizeImage`（worker 线程，和 pi 自己的图片规范化使用同一套缩放器）或 extension 内等效的 worker 缩放；输出的图必须已经满足当前模型限制，否则 pi 会在 `tool_result` 之后按同一组限制再缩一次并追加尺寸提示，模型看到的尺寸就和 `frame` 不一致了。`before_provider_request` 要核对最终请求里这一帧的图片宽高等于记录的 frame；不等时记录明确错误，不能按 `image_px` 默默继续。
+- 映射（`D` 为设备尺寸，`I` 为 frame 尺寸，`i` 为 frame 像素索引，`n` 为 norm1000 值）：
+
+```text
+image_px: dx = clamp(floor((i + 0.5) * D / I), 0, D - 1)
+norm1000: dx = clamp(round(n / 1000 * D), 0, D - 1)
+```
+
+  两轴各自计算。`image_px` 用像素中心；`norm1000` 直接映射到设备尺寸，不经过缩放后的像素，因此与截图缩放无关。`norm1000` 的落点相对 0.1.2 允许有 1 个设备像素级别的差异（已确认接受），在 CHANGELOG 和 `docs/data.md` 写明。
+- 两条路径都不得重复乘缩放系数；不再有整数除数 `d` 参与坐标换算。将来若引入裁剪或填充，再在视图里加仿射变换，所有映射仍只从视图推导。
+
+### 2.3 坐标空间解析与校验
 
 **厂家判定规则**（按 token 扫描整个模型 id，不能只看前缀——经网关或转售平台访问时，id 常带平台命名空间前缀，厂家名在中间，如 `<平台>-qwen4-max`、`<平台>-kimi-k3_1-pro`）：
 
@@ -135,67 +175,106 @@ interface Observation {
 |---|---|
 | Anthropic、OpenAI、智谱 GLM、DeepSeek | `image_px` |
 | Qwen、Kimi、Google | `norm1000` |
-| 未识别 | `norm1000`（兜底），并在日志标注“未标定” |
+| 未识别 | `norm1000`（兜底），并标注“未标定” |
 
-**三条例外：**
+解析细节：
 
-1. **DeepSeek 配 `image_px`，另装一个告警。** 它的原生约定随帧面积漂移：1854×1446（2.68 M px）下千分 9/15、像素 0/15；927×723（0.67 M px）下像素 8/10、千分只有 2/10。真机经 `d` 折算后多数落在小图区（1080×2400 → 540×1200 → 0.65 M px），所以定像素。反例是 1080×1920 这类不缩放的 16:9 机型（2.07 M px），那一档它会自发输出千分。因此必须保留 2.3 的帧级疑似检测：命中时告警，**不自动改判**。另外注意小图上千分提示会失效（927 宽时像素值域与 0..1000 几乎重合，模型分不清，回落原生约定），这是不能把它配成千分的直接原因。
-2. **Qwen 按版本拆。** Qwen2.5-VL 是处理后图片像素，3 系列才是 0..999。不要把 2.5 归到千分。
-3. **已知不遵从像素提示的模型**（Gemma 4 31B IT 恒千分、Qwen3.8-Flash 与 Kimi K3.1 Pro 像素提示约 4/10、Gemini 4 Argon / Carbon 会逐轴混合）一律配 `norm1000`，并在校验层保留双轴检查。
+- 按 `/`、`-`、`_`、`.`、空格等分隔符切 token，识别厂家名字或别名后取**最靠右**的一个，避免被平台前缀里出现的其他厂家名带偏；模型名里的版本号如 `qwen3_8`、`v4_1` 仍能识别。
+- 别名要覆盖实际 id：Claude→Anthropic，GPT / chatgpt→OpenAI，GLM→智谱，DeepSeek→DeepSeek，Qwen→Qwen，Kimi→Kimi，Gemini / Gemma→Google。
+- **Qwen 按版本拆。** Qwen2 和 Qwen2.5 是处理后图片像素（`image_px`），Qwen3 起才是 0..999（`norm1000`）。
+- **DeepSeek 配 `image_px`。** 它在部分大帧上会自发输出千分，这是已知风险；本阶段不做帧级检测、告警或自动改判，由模型按提示遵守单位，误点/点击失效问题另开 plan。
+- 已知不遵从像素提示的模型（Gemma 4 31B IT、Qwen3.8-Flash、Kimi K3.1 Pro、Gemini 4 Argon / Carbon）仍落在上面的厂家 `norm1000` 分支，不另做逐轴混合检测。
 
-### 2.2 映射
+校验在 extension 换算前做：
 
-`src/session.ts:473` 现在只有一条路径。拆成两条，共用 d：
+- 两种空间都要求整数，`[0.5, 0.5]` 这类 0–1 小数也被拒绝。
+- `image_px` 要求 `0 ≤ x < frame.width`、`0 ≤ y < frame.height`；`norm1000` 要求 `0 ≤ x ≤ 1000`、`0 ≤ y ≤ 1000`。
+- 错误文案带上本帧 frame 宽高（以及设备宽高）、当前空间的有效范围，并写明“没有执行任何动作，observation 仍然有效”。
+- `swipe` 的 `start`、`end` 各自按同一空间校验和换算；长按、双击同理。
+- **不实现**双轴混合检测和 DeepSeek 帧级疑似检测（已决定不做）；模型要自己解决单位遵守问题，框架不兜底。
+- MCP 设备层仍对设备像素做整数和 `0 ≤ x < deviceWidth` 校验，作为换算错误的最后一道保护。
 
-```
-设备像素 = min(D - 1, floor(u × floor(D / d)) × d)     // u ∈ [0, 1)
-```
+### 2.4 系统提示
 
-- `norm1000`：`u = n / 1000`（保持现有公式，首轮不改，便于对比）。
-- `image_px`：`u = (i + 0.5) / I`，其中 `i` 是本帧像素索引、`I` 是本帧像素尺寸。用像素中心而不是左边缘，否则每个点系统性偏半像素。
-- 两条路径都**不得**在同一条链上重复乘 d。
-- 将来若改成完整画面的任意缩放（而非当前的整数块平均），按轴分别处理：截图像素中心映射为 `floor((i+0.5) × D / I)`。若参照的是已知的处理后像素 P，先撤销 padding 和缩放；若是裁剪图，还要加回裁剪原点。
-
-### 2.3 校验
-
-- 两种空间都要求整数。整数约束同时用于拦截 0–1 小数：`[0.5, 0.5]` 在千分模式下数值合法，不拒绝就会落在左上角附近。
-- 越界判定按空间分别做：`image_px` 要求 `0 ≤ x < width`，`norm1000` 要求 `0 ≤ x ≤ 1000`。
-- **双轴同时判定**。单轴校验漏掉的是 Gemini 4 Argon 那类错误：像素提示下返回 `(1277,313)`，x 已按像素、y 还是千分，两个值各自都合法。
-- 帧级疑似检测：若本帧 `max(width, height) ≥ 1500` 且该帧多数返回点的 `max(x, y) < 1000`，判为疑似单位错配，记日志并告警（不自动改判）。
-
-### 2.4 提示
-
-- 系统提示按本帧空间生成两套文案，草稿见研究文档 §12。`image_px` 只显示像素约束，`norm1000` 只显示 0..1000，**不要让模型自己选或复述单位**。
-- 用 `coord-probe` 测“千分提示 + 写明像素宽高”组合（阶段 1 引入、未测过），重点看 540×1200 这类小帧上的 DeepSeek 与像素原生模型；若命中率下降，`norm1000` 文案改为不写像素尺寸或紧跟“不要输出像素值”。
-- 空间跟着 observation 走，因此**同一会话内可以换**。切换时刷新 observation，旧 observation 作废。
+- 系统提示按当前模型解析出的空间生成两套文案（草稿见研究文档 §12）：`image_px` 只写像素约束 `0 ≤ x < width`、`0 ≤ y < height`；`norm1000` 只写 0..1000；**不要让模型自己选或复述单位**。
+- 有首帧时写明本次运行开始时的 frame 宽高，并注明以每条 observation 的 `width` / `height` 为准；没有首帧（未绑定、首帧失败）时仍按模型空间生成提示，只是不带尺寸，不能退回错误的旧单位。
+- 千分文案里是否写像素宽高：阶段 1 已上线“千分提示 + 写明像素宽高”，但 `coord-probe` 的 `n1000` 条件没有写尺寸，这个组合还没测过。阶段 2 开工后先用 probe 测“千分提示 + 像素宽高”和像素提示，若命中率下降，`norm1000` 文案改为不写像素尺寸或紧跟“不要输出像素值”。
+- 模型切换后，下一次运行的系统提示换成新空间；旧 observation 留在历史里作证据，不能再执行。空间解析在每次运行开始时做，配置改动下一轮生效。
 
 ### 2.5 `gui_tree`
 
-`src/tree.ts:37-42` 目前把设备 bounds 归一化成 0..1000。阶段 2 要按当前 observation 的空间输出：像素模式输出像素 bounds，并明确“左闭右开，右下边缘可以等于宽高，点击点不能”。
-
-`gui_tree` 与动作必须共用同一套映射的正反两个方向。滑动两端、长按、双击、错误提示文案和历史动作记录都要同步，只改点击会让树和动作互相矛盾。
+- MCP 输出设备像素 bounds，extension 在 `gui_tree` 的结果返回前按当前 observation 视图改写成模型空间，模型读到的文件里 `bounds` 与动作坐标同空间。MCP 的 `gui_tree` 工具描述和文件头不再出现 0..1000（standalone 下写 `device_px`）。
+- 正反映射共用 `src/coordinate.ts` 的同一套定义。bounds 取动作像素映射的逆像：`image_px` 中 frame 像素 `i` 对应设备点 `p(i) = floor((i + 0.5) * D / I)`，设备区间 `[l, r)` 的 bounds 是满足 `l ≤ p(i) < r` 的帧像素区间；`norm1000` 对 `p(n) = clamp(round(n / 1000 * D), 0, D - 1)` 同样取逆像。量化后不含可点击像素的节点可能是空区间，要写进测试。
+- 文件头写明 observation id、frame 宽高、空间和边界语义：`image_px` 左闭右开，右/下边缘可以等于 frame 宽高，但点击点必须 `< width` / `< height`；`norm1000` 是 0..1000 的边界。
+- 滑动两端、长按、双击、错误提示文案和历史动作记录都用同一套映射，只改点击会让树和动作互相矛盾。
 
 ### 2.6 记录与回放
 
-`actions.jsonl` 每条记录补 `space`、`frame_width`、`frame_height`、`raw_point`、`mapped_point`、`model`。轨迹回放按记录里的空间还原，不按当前配置。
+- 模型可见的 observation meta 增加 `model`、`device_width` / `device_height`、`coordinate_space`、`coordinate_space_source`（`builtin` / `config` / `fallback`）；现有 `width` / `height` 保持为模型看到的 frame 尺寸，字段名不改。
+- pi 模式下 `actions.jsonl` 的 `gui_action` 行由 extension 写完整记录（MCP 在 extension 模式下不再重复写这一行；独立使用 MCP 时仍写 `device_px` 行）。保留现有回执字段，新增：
+
+```json
+{
+  "source": {
+    "observation_id": "obs-1",
+    "width": 900, "height": 2000,
+    "device_width": 1080, "device_height": 2400,
+    "coordinate_space": "image_px",
+    "model": "…"
+  },
+  "mapped": {
+    "coordinate": [450, 1000],
+    "start": [/* 仅 swipe */],
+    "end": [/* 仅 swipe */]
+  }
+}
+```
+
+  `action` 里保留模型原始坐标（click 的 `coordinate`、swipe 的 `start` / `end`），`mapped` 是设备像素。真正发给 MCP 的动作即使执行失败也要记录 `source` / `mapped`；被 extension 校验拦截、没有执行的请求不写动作行（保持现有行为）。
+- 轨迹回放按记录里的 `source.coordinate_space` / `source.model` 解释 `action` 原始点，不按当前配置。阶段 1 的旧记录没有 `source`、设备尺寸和 `mapped`，只能按其中的 `coordinate_space: "norm1000"` 解释原始点，无法仅从记录还原精确设备落点（已知限制，不回头补字段）。
+- 同步 `docs/data.md` 的 observation / actions 格式和 `docs/design.md` 的坐标说明。
 
 ### 2.7 配置
 
-内置厂家表放 `src/coordinate.ts`，通过 `phone.config.json` 的 `coordinate_space` 字段可按模型覆盖。用户覆盖优先于内置表，覆盖值要写进实例目录便于排障。
+- 内置厂家表放 `src/coordinate.ts`。`phone.config.json` 新增可选的顶层对象 `coordinate_space`，按模型覆盖：
 
-### 2.8 验收
+```json
+{ "coordinate_space": { "kivy-qwen3_8-flash": "norm1000", "*": "norm1000" } }
+```
 
-- 12 个已测模型各自配到正确空间后，用 `probe/coord-probe.mjs` 同样的问题集复测一次，**提示模式下命中率不低于实测值**。
-- 单元测试覆盖：厂家 token 匹配（含带平台命名空间前缀的 id，以及前缀本身含其他厂家名的情况）、DeepSeek 按面积改判的三个区间、两条映射的边界值（`0`、`1000`/`I-1`）、非整数拒绝、双轴混合检测。
-- 回放测试：用阶段 1 产生的轨迹在阶段 2 下重放，历史记录仍按各自空间解释。
+  键按 `ctx.model.id` 精确匹配，`*` 作为未精确匹配模型的兜底；优先级：精确覆盖 > `*` 覆盖 > 内置厂家表 > `norm1000` 兜底。非法值直接报错，不静默回退。
+- 只在 extension 读取和解析，MCP 不知道配置。解析结果、模型 id 和来源写进每条 observation meta 和 actions 记录，便于排障。
 
-### 2.9 真正切换前的判据
+### 2.8 测试、文档与验收
+
+- 增加 `node:test`（或等价）和 `npm test`。`scripts/mcp-smoke.mjs` 只打印不断言，且现在按设备像素调用，不能代替单元测试。
+- 单元测试覆盖：
+  - 厂家 token 匹配：带平台命名空间前缀的 id、前缀本身含其他厂家名、最右匹配、Qwen2.5 的版本例外、未识别兜底；
+  - 配置覆盖优先级与非法值；
+  - 缩放：模型限制缺失时走默认值、只缩小不放大、frame 取实际返回尺寸、`maxBytes` 导致进一步缩小后的 frame 仍正确；
+  - 两条映射的边界值（`image_px` 的 `0` / `I-1`，`norm1000` 的 `0` / `1000`）、非整数拒绝、swipe 两端；
+  - `gui_tree` 正反映射一致（含边界的空区间）；
+  - actions 记录结构与阶段 1 旧记录的按 `norm1000` 解释。
+- 文档：`docs/data.md`、`docs/design.md`、`README.md` / `README.zh-CN.md`、`docs/setup.md` 的配置表、`CHANGELOG.md`；MCP 独立使用契约改为 `device_px`，说明阶段 2 的落点差异。
+- 真机验收：
+  - 首帧与后续 `gui_observe` 的 meta 都带正确的 frame `width` / `height`、`device_width` / `device_height`、`coordinate_space`、`model`；
+  - 缩放符合当前模型限制：默认上限下 1080×2400 的 frame 为 900×2000，1080×1920 保持原尺寸；最终 provider 请求里的图片尺寸与 frame 一致；
+  - 像素模式下点击、长按、双击、滑动落点正确；`norm1000` 与 0.1.2 的落点差在 1 个设备像素级别；
+  - 故意传 `[1200, 300]`（或对应空间越界值）、`[0.5, 0.5]`、`[500.5, 300]`：被拒绝，未执行动作，observation 仍有效，错误文案带当前空间的有效范围；
+  - 未绑定设备时启动：系统提示仍按模型空间生成，且不含 `undefined`；
+  - 模型切换：强制新的 observation，旧 observation 不可执行，提示和校验都换到新空间；
+  - `gui_tree` 的 bounds 与动作坐标一致（含边界和缩放）；
+  - `actions.jsonl` 的 click、swipe、失败动作都记录 `source` / `mapped` / `model`；阶段 1 旧记录仍按 `norm1000` 解释。
+- 12 个已测模型各自配到正确空间后，用 `probe/coord-probe.mjs` 同样的问题集复测一次，**提示模式下命中率不低于实测值**；其中“千分提示 + 写明像素宽高”的组合要先补测。
+
+### 2.9 真正启用默认值前的判据
 
 `coord-probe` 只能回答“模型倾向用哪种单位”。要证明换单位确实更好，还需要一次配对实验：
 
 - 取至少 100 个有人工标注点击框的真实任务目标，覆盖评论、点赞、分享、底栏、返回、小字和相邻按钮。固定模型快照、模板、图片字节、历史和图像解码设置，每个目标独立请求，只记录拟执行点。
 - 主指标是**首个动作映射到设备后是否落入正确的点击框**。无效、越界、拒答都计失败；另单列误中邻近控件率、P95 中心偏差、重试次数、延迟和图片 token。
 - 按截图分组做配对 bootstrap，只有像素方案首击命中率提升的 95% 区间下界大于零、且相邻误点率没有上升，才为对应模型切换配置；差异不明就扩样或保留旧默认。
+- 本阶段先完成上述能力和配置覆盖；2.3 的厂家表是目标默认值，是否随版本自动启用 `image_px` 以本节结果为准，未通过时用 `coordinate_space` 覆盖验证。
 - 上线前用少量无副作用的真机任务确认回执、滑动和 `gui_tree` 一致。模型别名更新、网关变更或图像预算改变后重测。
 
 ---
@@ -203,5 +282,5 @@ interface Observation {
 ## 交付顺序
 
 1. 阶段 1 全部任务 + 验收 → 合入，版本 bump 到 0.1.2。
-2. 阶段 2 按 2.1 → 2.2/2.3 → 2.4/2.5 → 2.6/2.7 的顺序，每步可独立合并。
+2. 阶段 2 按 2.1 → 2.2/2.3 → 2.4/2.5 → 2.6/2.7 → 2.8 的顺序，每步可独立合并；默认值的启用按 2.9。
 3. 每次模型别名更新、网关变更或图像预算调整后重跑 `coord-probe`，把结果写回厂家表。
