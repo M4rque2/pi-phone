@@ -37,7 +37,7 @@ powershell -ExecutionPolicy Bypass -File scripts\bootstrap.ps1
 
 脚本用 winget 装 Node、adb、Git for Windows，用 npm 装 pi；已经有的不动。Git for Windows 是 pi 在 Windows 上要的：它内置的 `bash` 工具用的是 Git Bash。脚本不装 pi-phone，不配置模型，不碰手机。新装的命令要在新开的终端窗口里才找得到。
 
-不用脚本（或在 macOS / Linux 上）时，自己装好 Node ≥ 22.19、Android platform-tools（`adb`）和 `@earendil-works/pi-coding-agent` 即可。
+不用脚本（或在 macOS / Linux 上）时，自己装好 Node ≥ 22.19、Android platform-tools（`adb`）和 `@earendil-works/pi-coding-agent` ≥ 1.7.0（已验证 1.7.0、1.8.0、1.10.0；当前安装基线是 1.10.0）即可。
 
 ## 1. 装 pi-phone
 

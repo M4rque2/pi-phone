@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- **pi 适配基线**：适配和安装基线从 pi 1.7.0 升到 1.10.0；最低支持 1.7.0，已验证 1.7.0、1.8.0、1.10.0。`package.json` 的 `peerDependencies` 仍为 `*`，开发依赖固定为 `1.10.0`；`scripts/bootstrap.ps1` 按 1.10.0 安装，`scripts/doctor.mjs` 把已验证版本报告为正常、其他版本提示安装基线。
+
 ## [0.2.0] - 2026-12-15
 
 ### Added

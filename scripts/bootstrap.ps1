@@ -9,8 +9,8 @@ $ErrorActionPreference = "Stop"
 
 $NodeMajor = 22
 $NodeMinor = 19
-# pi 钉版本：pi-phone 按这个版本适配和测试。升级 pi 时和 package.json、scripts/doctor.mjs 一起改。
-$PiVersion = "1.7.0"
+# pi 钉版本：安装基线（已验证版本见 scripts/doctor.mjs 和 docs/design.md）。升级基线和 package.json、scripts/doctor.mjs 一起改。
+$PiVersion = "1.10.0"
 
 function Test-Command($name) {
   return [bool](Get-Command $name -ErrorAction SilentlyContinue)

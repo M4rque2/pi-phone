@@ -21,7 +21,7 @@ This package contains only the generic phone-use engine and ships no adapters fo
 
 ## Installation
 
-Prerequisites: Node ≥ 22.19, `pi` (`@earendil-works/pi-coding-agent`), `adb` (Android platform-tools), an Android phone with USB debugging authorized, and a model configured in `pi` that supports image input and native tool calling (see [Model Compatibility](#model-compatibility)). For detailed host setup, the device preparation checklist, and optional Frida setup, see [docs/setup.md](docs/setup.md).
+Prerequisites: Node ≥ 22.19, `pi` (`@earendil-works/pi-coding-agent`) ≥ 1.7.0 (verified with 1.7.0, 1.8.0 and 1.10.0; the install baseline is 1.10.0), `adb` (Android platform-tools), an Android phone with USB debugging authorized, and a model configured in `pi` that supports image input and native tool calling (see [Model Compatibility](#model-compatibility)). For detailed host setup, the device preparation checklist, and optional Frida setup, see [docs/setup.md](docs/setup.md).
 
 ```bash
 # Recommended: install from npm

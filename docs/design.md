@@ -15,7 +15,7 @@
 
 所以本项目只写真正属于"手机"的部分：手机操作、设备锁、抓包，以及把它们接进 pi 的薄 extension。agent loop、会话、模型管理全部交给 pi；数据入库不属于本项目（§6.3）。
 
-依赖的 pi 版本：`@earendil-works/pi-coding-agent` 1.7.0 是适配和测试基线；`package.json` 的 `peerDependencies` 写 `*`，不限制版本，开发依赖为 `^1.7.0`；`scripts/bootstrap.ps1` 和 `scripts/doctor.mjs` 按 1.7.0 安装与检查。pi 自带 MCP（stdio / streamable HTTP）、codemode、skills、prompt templates、packages、extensions。
+依赖的 pi 版本：`@earendil-works/pi-coding-agent` 的最低支持版本是 1.7.0，已验证 1.7.0、1.8.0、1.10.0；1.10.0 是适配和安装基线。`package.json` 的 `peerDependencies` 写 `*`，不限制版本，开发依赖固定为 `1.10.0`；`scripts/bootstrap.ps1` 按 1.10.0 安装，`scripts/doctor.mjs` 把已验证版本报告为正常，其他版本提示基线。pi 自带 MCP（stdio / streamable HTTP）、codemode、skills、prompt templates、packages、extensions。
 
 ### 1.2 三个目标
 
@@ -1219,7 +1219,7 @@ pi-phone 只验证当前任务所需的视觉输入与原生 tool-call 是否可
 
 | 层 | 项 | 没有时 |
 |---|---|---|
-| **必需** | Node ≥ 22.19（pi 1.7.0 的要求）、pi；操作手机时另需 adb 和一台已授权的手机 | 缺少 Node 或 pi 无法启动；没有可用手机时会话以未绑定状态开始（§3.1） |
+| **必需** | Node ≥ 22.19（pi 1.10.0 的要求）、pi；操作手机时另需 adb 和一台已授权的手机 | 缺少 Node 或 pi 无法启动；没有可用手机时会话以未绑定状态开始（§3.1） |
 | | 用户已在 pi 中配置并能使用支持视觉 + 原生 tool call 的模型 | 由用户在 pi 中配置 |
 | | 目标 app 已安装、已登录（人做一次） | 跑到登录页就调用 `mcp__phone__handoff` |
 | **可选** | Frida（root + 手机上的 server 二进制 + 宿主机上的 `frida` 模块 + 与 app 版本匹配的 hook） | 没有抓包，数据只能靠屏幕提取 |

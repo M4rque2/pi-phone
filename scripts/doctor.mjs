@@ -44,14 +44,20 @@ const host = [];
 const [major, minor] = process.versions.node.split(".").map(Number);
 host.push(major > 22 || (major === 22 && minor >= 19) ? ok(`Node ${process.versions.node}`) : required(`Node ${process.versions.node}，需要 22.19 或更高`));
 
-// pi 钉版本：pi-phone 按这个版本适配和测试。升级 pi 时和 package.json、scripts/bootstrap.ps1 一起改。
-const PI_VERSION = "1.7.0";
+// pi 版本：PI_VERSION 是安装基线（scripts/bootstrap.ps1 装这个版本）；PI_VERIFIED 是已验证过的 pi 版本，
+// 已验证版本按正常报告，其他版本提示安装基线。升级或验证新版本时和 package.json、scripts/bootstrap.ps1、docs/design.md 一起改。
+const PI_VERSION = "1.10.0";
+const PI_VERIFIED = ["1.7.0", "1.8.0", "1.10.0"];
 const piInstall = `npm install -g --ignore-scripts @earendil-works/pi-coding-agent@${PI_VERSION}`;
 const pi = sh("pi --version");
 if (pi.code !== 0) host.push(required(`找不到 pi。安装：${piInstall}`));
 else {
   const version = /\d+\.\d+\.\d+/.exec(pi.out)?.[0];
-  host.push(version === PI_VERSION ? ok(`pi ${pi.out}`) : note(`pi ${pi.out}，pi-phone 适配的是 ${PI_VERSION}。换成这个版本：${piInstall}`));
+  host.push(
+    version && PI_VERIFIED.includes(version)
+      ? ok(`pi ${pi.out}`)
+      : note(`pi ${pi.out}，pi-phone 已验证的是 ${PI_VERIFIED.join(" / ")}。可以换成安装基线 ${PI_VERSION}：${piInstall}`),
+  );
 }
 if (pi.code === 0) {
   const rows = sh("pi --list-models")

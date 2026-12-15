@@ -21,7 +21,7 @@ package 里只有通用的手机控制引擎，不带任何具体 app 的适配�
 
 ## 安装
 
-前提：Node ≥ 22.19、`pi`（`@earendil-works/pi-coding-agent`）、`adb`（Android platform-tools）、一台已授权 USB 调试的 Android 手机，并在 pi 里配置好支持图片输入和原生 tool call 的模型（见[模型能力兼容性](#模型能力兼容性)）。完整的宿主机准备、手机准备清单和可选抓包环境见 [docs/setup.md](docs/setup.md)。
+前提：Node ≥ 22.19、`pi`（`@earendil-works/pi-coding-agent`）≥ 1.7.0（已验证 1.7.0、1.8.0、1.10.0；当前安装基线是 1.10.0）、`adb`（Android platform-tools）、一台已授权 USB 调试的 Android 手机，并在 pi 里配置好支持图片输入和原生 tool call 的模型（见[模型能力兼容性](#模型能力兼容性)）。完整的宿主机准备、手机准备清单和可选抓包环境见 [docs/setup.md](docs/setup.md)。
 
 ```bash
 # 推荐：从 npm 安装
